@@ -9,6 +9,9 @@
 *.sqlite3
 *.log
 
-# 本地预览截图
-/weldd-shot*.png
-/weldd-ui-preview.jpg
+# 本地工具链与构建输出
+/.tools/
+/todo2/.nsh/
+/todo2/target/
+/todo2/dist/
+/weldd/

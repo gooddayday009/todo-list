@@ -1,74 +1,241 @@
-name: Windows 自动打包
+name: Windows 自动构建与发布
 
 on:
   push:
     branches: [main]
     tags: ['v*']
+  pull_request:
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 构建通过后直接创建或更新对应版本的 GitHub Release
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
 
 permissions:
   contents: read
 
+env:
+  NSH_VERSION: v0.6.1
+
 jobs:
   build:
-    name: Windows x64 安装包
+    name: Windows x64 构建与测试
     runs-on: windows-2022
     timeout-minutes: 45
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     defaults:
       run:
-        working-directory: weldd
+        working-directory: todo2
+        shell: pwsh
     steps:
       - name: 拉取源码
         uses: actions/checkout@v4
 
-      - name: 安装 Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
+      - name: 检查版本号一致性
+        id: version
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $nshJson = Get-Content nsh.json -Raw -Encoding UTF8 | ConvertFrom-Json
+          $version = $nshJson.version
+          if ($nshJson.name -ne 'todo2') {
+            throw "nsh.json 应用名称应为 todo2，当前为 $($nshJson.name)"
+          }
 
-      - name: 安装 pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: '11'
+          $cargo = Get-Content Cargo.toml -Raw -Encoding UTF8
+          $cargoVersion = [regex]::Match($cargo, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
 
-      - name: 安装 Rust
+          $nsi = Get-Content installer.nsi -Raw -Encoding UTF8
+          $nsiDisplayVersion = [regex]::Match($nsi, 'DisplayVersion"\s+"([^"]+)"').Groups[1].Value
+          $nsiProductVersion = [regex]::Match($nsi, 'VIAddVersionKey\s+"ProductVersion"\s+"([^"]+)"').Groups[1].Value
+
+          $appTsx = Get-Content App.tsx -Raw -Encoding UTF8
+          if ($appTsx -notmatch [regex]::Escape("todo2 v$version")) {
+            throw "App.tsx 关于信息未同步为 todo2 v$version"
+          }
+
+          if ($version -ne $cargoVersion -or $version -ne $nsiDisplayVersion -or $version -ne $nsiProductVersion) {
+            throw "版本号不一致：nsh.json=$version, Cargo.toml=$cargoVersion, installer.nsi=$nsiDisplayVersion/$nsiProductVersion"
+          }
+
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            throw "Git 标签 ($env:GITHUB_REF_NAME) 与应用版本号 (v$version) 不一致"
+          }
+
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "Checked version: $version"
+
+      - name: 安装 Rust 工具链
         uses: dtolnay/rust-toolchain@stable
 
-      - name: 缓存 Rust 编译产物
+      - name: 缓存 NSH 工具链
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/nsh-${{ env.NSH_VERSION }}
+          key: nsh-windows-x86_64-${{ env.NSH_VERSION }}
+
+      - name: 安装 NSH ${{ env.NSH_VERSION }}
+        working-directory: .
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $nshDir = Join-Path $env:RUNNER_TEMP "nsh-$env:NSH_VERSION"
+          $nshExe = Join-Path $nshDir 'bin\nsh.exe'
+
+          if (-not (Test-Path $nshExe)) {
+            $asset = 'nsh-windows-x86_64.zip'
+            $baseUrl = "https://github.com/longbridge/nsh/releases/download/$env:NSH_VERSION/$asset"
+            $work = Join-Path $env:RUNNER_TEMP ("nsh-dl-" + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Force -Path $work | Out-Null
+            $zip = Join-Path $work $asset
+
+            Invoke-WebRequest -UseBasicParsing -Uri $baseUrl -OutFile $zip
+            $sumRaw = (Invoke-WebRequest -UseBasicParsing -Uri "$baseUrl.sha256").Content
+            if ($sumRaw -is [byte[]]) { $sumRaw = [Text.Encoding]::ASCII.GetString($sumRaw) }
+            $expected = ($sumRaw.Trim() -split '\s+')[0].ToUpperInvariant()
+            $actual = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToUpperInvariant()
+            if ($actual -ne $expected) {
+              throw "NSH 压缩包 SHA256 校验失败：期望 $expected，实际 $actual"
+            }
+
+            Expand-Archive -Path $zip -DestinationPath $work -Force
+            if (Test-Path $nshDir) { Remove-Item -Recurse -Force $nshDir }
+            Move-Item -Path (Join-Path $work 'nsh') -Destination $nshDir
+            Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+          }
+
+          $binDir = Join-Path $nshDir 'bin'
+          $binDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $ver = & $nshExe --version
+          Write-Host "Using $ver"
+
+      - name: 缓存 Rust 依赖与编译产物
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: weldd/src-tauri -> target
+          workspaces: todo2 -> target
 
-      - name: 安装前端依赖
-        run: pnpm install --frozen-lockfile
+      - name: 类型与编译检查
+        run: nsh check
 
-      - name: 检查版本一致性
-        id: version
-        shell: pwsh
+      - name: 运行自动化测试
         run: |
-          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          $tauriVersion = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          $cargo = Get-Content src-tauri/Cargo.toml -Raw
-          $cargoVersion = [regex]::Match($cargo, '(?m)^version = "([^"]+)"').Groups[1].Value
-          if ($version -ne $tauriVersion -or $version -ne $cargoVersion) {
-            throw '前端、Rust 和安装包版本号不一致'
+          $env:TODO2_DB = Join-Path $env:RUNNER_TEMP 'todo2-ci-test.db'
+          if (Test-Path $env:TODO2_DB) { Remove-Item "$env:TODO2_DB*" -Force }
+          nsh test
+
+      - name: 构建 Windows 安装包与便携包
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          nsh package --target windows
+
+          $makensis = @(
+            (Get-Command makensis.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+            'C:\Program Files (x86)\NSIS\makensis.exe',
+            'C:\Program Files\NSIS\makensis.exe'
+          ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+
+          if (-not $makensis) {
+            choco install nsis -y --no-progress
+            $makensis = 'C:\Program Files (x86)\NSIS\makensis.exe'
           }
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
-            throw 'Git 标签与应用版本号不一致'
+
+          & $makensis /INPUTCHARSET UTF8 installer.nsi
+          if ($LASTEXITCODE -ne 0) { throw "NSIS 打包失败（退出码 $LASTEXITCODE）" }
+
+          $dist = Join-Path (Get-Location) 'dist'
+          if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+
+          $setupName = "todo2_${env:APP_VERSION}_x64-setup.exe"
+          $zipName = "todo2_${env:APP_VERSION}_x64-portable.zip"
+          Copy-Item -Path '.nsh\out\todo2-setup.exe' -Destination (Join-Path $dist $setupName) -Force
+          Copy-Item -Path '.nsh\out\todo2.zip' -Destination (Join-Path $dist $zipName) -Force
+
+          $sumLines = foreach ($file in @($setupName, $zipName)) {
+            $hash = (Get-FileHash -Algorithm SHA256 -Path (Join-Path $dist $file)).Hash.ToLowerInvariant()
+            "$hash  $file"
           }
-          "version=$version" >> $env:GITHUB_OUTPUT
+          [System.IO.File]::WriteAllLines((Join-Path $dist 'SHA256SUMS.txt'), $sumLines, (New-Object System.Text.UTF8Encoding($false)))
 
-      - name: 检查 Rust
-        run: cargo check --locked --manifest-path src-tauri/Cargo.toml
+          @(
+            "### todo2 v$($env:APP_VERSION) 构建产物",
+            "",
+            "| 文件 | SHA256 |",
+            "| --- | --- |"
+          ) + ($sumLines | ForEach-Object {
+            $parts = $_ -split '\s+', 2
+            "| ``$($parts[1])`` | ``$($parts[0])`` |"
+          }) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
 
-      - name: 构建 Windows 安装包
-        shell: cmd
-        run: build-release.bat --ci --bundles nsis -- --locked
-
-      - name: 上传安装包
+      - name: 上传构建产物
         uses: actions/upload-artifact@v4
         with:
-          name: weldd-${{ steps.version.outputs.version }}-windows-x64
-          path: weldd/src-tauri/target/release/bundle/nsis/*-setup.exe
+          name: todo2-${{ steps.version.outputs.version }}-windows-x64
+          path: todo2/dist/*
           if-no-files-found: error
           retention-days: 30
+
+  release:
+    name: 发布 GitHub Release
+    needs: build
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - name: 下载构建产物
+        uses: actions/download-artifact@v4
+        with:
+          name: todo2-${{ needs.build.outputs.version }}-windows-x64
+          path: dist
+
+      - name: 校验并发布 Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          test -s "todo2_${VERSION}_x64-setup.exe"
+          test -s "todo2_${VERSION}_x64-portable.zip"
+          sha256sum -c SHA256SUMS.txt
+          sums=$(cat SHA256SUMS.txt)
+          cd ..
+
+          {
+            echo "## todo2 v${VERSION} · Windows 灵动岛待办"
+            echo ""
+            echo "支持 Windows 10/11 x64，提供透明置顶灵动岛胶囊、今日清单、定时提醒、企业微信/飞书/钉钉群机器人通知、月历历史报表与贴边停靠。"
+            echo ""
+            echo "### 下载说明"
+            echo "- **安装版（推荐）**：\`todo2_${VERSION}_x64-setup.exe\`（支持开始菜单/桌面快捷方式与卸载向导）"
+            echo "- **免安装便携版**：\`todo2_${VERSION}_x64-portable.zip\`（解压后运行 \`todo2/todo2.exe\`）"
+            echo ""
+            echo "### SHA256 校验和"
+            echo '```text'
+            echo "${sums}"
+            echo '```'
+            echo ""
+            echo "构建来源：${GITHUB_SERVER_URL}/${GH_REPO}/actions/runs/${GITHUB_RUN_ID}"
+          } > notes.md
+
+          tag="v${VERSION}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber
+            gh release edit "$tag" --title "todo2 v${VERSION}" --notes-file notes.md
+          else
+            gh release create "$tag" dist/* --target "$GITHUB_SHA" --title "todo2 v${VERSION}" --notes-file notes.md
+          fi

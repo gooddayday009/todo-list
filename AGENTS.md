@@ -1,47 +1,42 @@
-# AGENTS.md — weldd 项目约定
+# AGENTS.md — todo2 项目约定
 
-**weldd** 是 Windows 10/11 桌面"灵动岛"(Dynamic Island)待办应用:透明无边框置顶胶囊岛 + 今日/专注清单 + 定时提醒。完整方案见 `docs/DESIGN.md`(技术选型、数据模型、里程碑、风险对策)。代码在 `weldd/` 子目录。
+todo2 是 Windows 10/11 透明置顶灵动岛待办应用。**当前只维护 `todo2/`**：界面用 TSX（`App.tsx`），后端是 Rust（`src/lib.rs` 提供 SQLite 原生模块，`src/webhook.rs` 负责群机器人通知，`src/island_input.rs` 负责原生拖动与指针检测），框架为 NSH，版本固定 0.6.1。与用户交流、代码注释、文档一律使用简体中文。
 
-与用户交流、代码注释、文档一律使用**简体中文**。
+## 范围
 
-## 范围红线
+- 专注计时、倒计时、专注记录按用户要求永久跳过。胶囊显示“今日 N 项 · 下一项:xxx”，面板顶部是今日概览卡。数据库中的 `focus_sessions` / `focus_minutes` 字段仅作旧版兼容保留。
+- 深浅色跟随、云同步、全屏让位仍是 v2 候选。
 
-- **M3(专注计时/倒计时/专注记录)按用户要求永久跳过**,不要"顺手"补回。胶囊中间显示"今日 N 项 · 下一项:xxx",面板顶部是"今日概览卡";`focus_sessions` 表已在迁移中建好留待 v2。
-- 深浅色跟随、云同步、全屏让位等仍是 v2 候选,见 DESIGN.md §10。
+## 构建与运行
 
-## 构建与运行(Windows,Git Bash)
+在 `todo2/` 下使用 NSH 命令行：
 
-环境:Node 22 / pnpm 11 / Rust 1.98 MSVC / VS2022 BuildTools。crates.io 走 rsproxy.cn 镜像(已配好,勿改)。
-
-```bash
-cd weldd
-
-pnpm install            # 首次
-pnpm build              # 前端 tsc + vite
-pnpm tauri dev          # 开发运行
-
-# 完整构建(需要 MSVC 链接器,不要直接在 Git Bash 里跑 cargo build)
-cmd //c build-debug.bat     # debug 链接构建
-cmd //c build-release.bat   # release + NSIS 安装包
+```powershell
+cd todo2
+nsh check
+nsh test
+nsh run --target windows
+nsh package --target windows
 ```
 
-**坑**:Git Bash 与裸 cmd 里都没有 cargo PATH;MSVC 环境必须经 vcvars64。两个 .bat 内部处理了这些,构建一律走它们。cargo check 不需要链接器,可直接跑(需 `export PATH="/c/Users/Administrator/.cargo/bin:$PATH"`)。
+- 本仓库本地开发可使用 `.tools\nsh\bin\nsh.exe`（NSH 0.6.1），使用前把 `.tools\nsh\bin` 加入 `PATH`；CI 环境从 `longbridge/nsh` 的 `v0.6.1` 正式发布包安装。
+- 本地开发时 crates.io 沿用已配置的镜像，不要改镜像配置。
+- 构建产物在 `todo2/.nsh/out/`，`.nsh/`、`target/`、`dist/` 不入库。安装脚本为 `todo2/installer.nsi`，行为与 `nsh package` 生成的 `todo2.iss` 对齐。
+- 测试前设置 `TODO2_DB` 指向临时数据库，以免改动真实任务；不设置时使用 `%APPDATA%\com.todo2.app\todo2.db`（首次启动若不存在会自动复制迁移旧版数据库与设置）。机器人与轻量配置存放在同目录的 `settings.json`，其中含 webhook 密钥，贴日志或配置前先脱敏。
+- 修改版本号时同步 `todo2/Cargo.toml`、`todo2/nsh.json`、`todo2/installer.nsi` 及 `todo2/App.tsx` 关于文案，打包只在用户明确要求或问题修复完成后进行，不要顺手打包。
 
-## 验证方式
+## 验证
 
-- `cargo check`(src-tauri 内)+ `pnpm build` 必须零 error。
-- 运行时几何断言:`powershell -NoProfile -ExecutionPolicy Bypass -File geometry-test.ps1 -ExePath <weldd.exe 路径>`,断言首启 380×64、主显示器工作区顶部居中、顶部留白 8px。
-- **合成鼠标驱动不了拖动循环**;拖动/展开动画/停靠/提醒到达等交互由用户现场实测反馈,不要试图用合成输入自动化它们。
-- 检查二进制是否包含某功能时注意:优化器会把短字符串(如 `ui_opacity`)内联成立即数,`indexOf` 搜不到不代表功能缺失。
+- `nsh check` 与 `nsh test` 必须零错误；涉及窗口或输入的改动再跑一遍 `nsh test --target windows`（真窗口）。
+- 首启窗口逻辑尺寸 380×64，主显示器工作区顶部居中、留白 8px；展开 420×580，左右停靠把手 16×100，顶部把手 100×16。贴边阈值 36 逻辑 px。`todo2/geometry-test.ps1` 用于核对几何。
+- 合成鼠标不能验证拖动循环。透明合成、拖动、展开、停靠、提醒到达、备份文件对话框由用户现场实测反馈。
 
-## 架构约定(改代码前必读)
+## 实现约束
 
-- **岛形态的单一事实来源在 Rust 侧**(`island.rs` 的 `IslandState`),前端只通过 `set_island_mode` 命令请求、经 `island://mode` 事件回推同步。形态:折叠胶囊 380×64 / 展开面板 420×580 / 左右停靠把手 16×100 / 顶部停靠把手 100×16(窗口逻辑尺寸,均含阴影留边)。拖到顶部松手自动收缩为顶部把手,受 `top_dock` 设置开关控制(默认开,设置页可关)。
-- **Windows 的 set_position/set_size 是异步的**:写完立刻回读做锚点会漂移。锚点一律取 `island.rs` 的 `LAST_GEOM` 缓存(目标几何),init/reset 路径直接按目标值计算,禁止"写后读"。
-- **前端绝不能调 `window.close()` 隐藏岛**(会销毁窗口),隐藏必须走 Rust 命令 `hide_island`。
-- **`USER_DRAGGED` 原子标记**:只有真实拖动(drag_island 触发)后的"停稳"才参与贴边吸附与位置保存,防止把手滑出等程序性移动被误判。贴边吸附阈值 36 逻辑 px。
-- 数据:SQLite(rusqlite, WAL)在 `%APPDATA%/com.weldd.app/weldd.db`,主连接在 `State<Db>`,提醒线程自开第二条连接。任务变更后必须 `emit("tasks://changed")` + `reminder::invalidate()`,前端统一 refetch。
-- 轻量配置(岛位置/形态/透明度)走 tauri-plugin-store 的 `settings.json`;前端可写的键由 `island::UI_SETTING_KEYS` 白名单控制。
-- 前端状态:zustand(`src/stores/tasks.ts` 数据缓存、`ui.ts` 形态/设置页/Alt+N 信号)。跨"组件挂载时机"的事件(quick-add)用自增序号而不是直接 listen,避免事件早于挂载丢失。
-- 动画全部用 CSS + Rust 步进 resize,**没有引入 framer-motion**(刻意决策,效果等价)。
-- Rust 代码注释保持现有密度与风格:只解释"为什么"(约束、坑),不复述代码。
+- 隐藏岛只能隐藏窗口，不得销毁主窗口，以便托盘与 `Alt+Q` 随时恢复。
+- 窗口移动与缩放异步；锚点应使用目标几何缓存，避免写后立刻回读。
+- 只有真实拖动后的停稳才参与贴边吸附和位置保存，程序性移动不得误判为拖动。
+- 数据改动后刷新今日任务；提醒扫描必须在事务中标记已触发，避免重复通知。
+- 界面图标不得使用 ⚙ ⏰ ⋯ ↵ ⌃ ⌄ 等字体符号：界面字体缺这些字形会显示成方块，用 `assets/icons/*.svg` 配合 `Icon` 组件（`tintColor` 着色）。
+- NSH 按 Solid 语义运行：组件函数只执行一次，函数体里读取的信号不会触发更新。派生值要写成访问器并在 JSX 里调用；不含输入框的视图可整体包进 `<>{xxxView()}</>`，含输入框的视图不要整体重建，否则会丢焦点。
+- 注释只解释约束和原因，不复述代码。

@@ -4,13 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: 成功的 Windows 自动打包运行 ID
+        description: 已成功的「Windows 自动构建与发布」运行 ID
         required: true
-        default: '43853087813'
+        type: string
       version:
-        description: 发布版本号（不含 v）
+        description: 发布版本号（不含 v，如 0.1.1）
         required: true
-        default: '0.1.0'
+        default: '0.1.1'
+        type: string
 
 permissions:
   actions: read
@@ -18,6 +19,7 @@ permissions:
 
 jobs:
   publish:
+    name: 从已验证产物发布 Release
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
@@ -25,36 +27,64 @@ jobs:
       RUN_ID: ${{ inputs.run_id }}
       VERSION: ${{ inputs.version }}
     steps:
-      - name: 核验构建来源
+      - name: 核验构建来源与版本
         id: source
         shell: bash
         run: |
           set -euo pipefail
           [[ "$RUN_ID" =~ ^[0-9]+$ ]]
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+
           gh api "repos/$GH_REPO/actions/runs/$RUN_ID" > run.json
           jq -e '.conclusion == "success" and .path == ".github/workflows/build-windows.yml" and .head_branch == "main"' run.json
+
           sha=$(jq -r .head_sha run.json)
-          gh api "repos/$GH_REPO/contents/weldd/src-tauri/tauri.conf.json?ref=$sha" --jq .content | base64 -d > tauri.json
-          test "$(jq -r .version tauri.json)" = "$VERSION"
+          gh api "repos/$GH_REPO/contents/todo2/nsh.json?ref=$sha" --jq .content | base64 -d > nsh.json
+          test "$(jq -r .version nsh.json)" = "$VERSION"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
-      - name: 下载已验证安装包
+      - name: 下载已验证构建产物
         uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.run_id }}
-          name: weldd-${{ inputs.version }}-windows-x64
-          path: installer
+          name: todo2-${{ inputs.version }}-windows-x64
+          path: dist
 
-      - name: 发布正式版本
+      - name: 校验并发布正式版本
         env:
           SOURCE_SHA: ${{ steps.source.outputs.sha }}
         shell: bash
         run: |
           set -euo pipefail
-          file="installer/weldd_${VERSION}_x64-setup.exe"
-          test -s "$file"
-          sha256sum "$file"
-          printf 'Windows Todo 灵动岛 %s\n\n支持 Windows 10/11 x64，包含今日清单、定时提醒、历史报表与贴边停靠。\n\n安装包来自已通过的 Actions 构建：%s/%s/actions/runs/%s\n' "$VERSION" "$GITHUB_SERVER_URL" "$GH_REPO" "$RUN_ID" > notes.md
-          gh release create "v$VERSION" "$file" --target "$SOURCE_SHA" --title "weldd v$VERSION" --notes-file notes.md
+          cd dist
+          test -s "todo2_${VERSION}_x64-setup.exe"
+          test -s "todo2_${VERSION}_x64-portable.zip"
+          sha256sum -c SHA256SUMS.txt
+          sums=$(cat SHA256SUMS.txt)
+          cd ..
+
+          {
+            echo "## todo2 v${VERSION} · Windows 灵动岛待办"
+            echo ""
+            echo "支持 Windows 10/11 x64，提供透明置顶灵动岛胶囊、今日清单、定时提醒、企业微信/飞书/钉钉群机器人通知、月历历史报表与贴边停靠。"
+            echo ""
+            echo "### 下载说明"
+            echo "- **安装版（推荐）**：\`todo2_${VERSION}_x64-setup.exe\`（支持开始菜单/桌面快捷方式与卸载向导）"
+            echo "- **免安装便携版**：\`todo2_${VERSION}_x64-portable.zip\`（解压后运行 \`todo2/todo2.exe\`）"
+            echo ""
+            echo "### SHA256 校验和"
+            echo '```text'
+            echo "${sums}"
+            echo '```'
+            echo ""
+            echo "安装包来自已通过的 Actions 构建：${GITHUB_SERVER_URL}/${GH_REPO}/actions/runs/${RUN_ID}"
+          } > notes.md
+
+          tag="v${VERSION}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber
+            gh release edit "$tag" --title "todo2 v${VERSION}" --notes-file notes.md
+          else
+            gh release create "$tag" dist/* --target "$SOURCE_SHA" --title "todo2 v${VERSION}" --notes-file notes.md
+          fi

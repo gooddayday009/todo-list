@@ -1,0 +1,21 @@
+{
+  "name": "todo2",
+  "id": "com.todo2.nsh",
+  "version": "0.1.1",
+  "build": 1,
+  "icon": "assets/icon.png",
+  "singleInstance": true,
+  "rust": ".",
+  "appearance": "dark",
+  "window": {
+    "title": "todo2",
+    "defaultSize": { "width": 380, "height": 64 },
+    "minSize": { "width": 16, "height": 16 },
+    "frame": "none",
+    "transparent": true,
+    "shadow": false,
+    "resizable": false,
+    "level": "floating",
+    "taskbar": false
+  }
+}

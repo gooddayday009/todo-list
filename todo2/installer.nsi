@@ -20,11 +20,11 @@ InstallDirRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
-VIProductVersion "0.1.1.0"
+VIProductVersion "0.1.2.0"
 VIAddVersionKey "ProductName" "todo2"
 VIAddVersionKey "FileDescription" "todo2 installer"
-VIAddVersionKey "FileVersion" "0.1.1"
-VIAddVersionKey "ProductVersion" "0.1.1"
+VIAddVersionKey "FileVersion" "0.1.2"
+VIAddVersionKey "ProductVersion" "0.1.2"
 VIAddVersionKey "LegalCopyright" "todo2"
 
 !define MUI_ICON "${OUT_DIR}\todo2\nsh\icon.ico"
@@ -65,7 +65,7 @@ Section "todo2" SEC_MAIN
   WriteRegStr HKCU "Software\${APP_ID}" "StartMenuShortcut" "1"
 
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "DisplayName" "todo2"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "DisplayVersion" "0.1.1"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "DisplayVersion" "0.1.2"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "DisplayIcon" "$INSTDIR\${APP_EXE}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "UninstallString" '"$INSTDIR\${UNINST_EXE}"'

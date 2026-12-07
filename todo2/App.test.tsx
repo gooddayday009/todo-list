@@ -109,4 +109,6 @@ test("行内编辑槽与群机器人三平台选项卡可正常切换", async ()
   expect(app.texts()).toContain("签名密钥（开启加签时填写）");
   await app.press("text:钉钉");
   expect(app.texts()).toContain("启用钉钉推送");
+  await app.press("label:返回今日");
+  expect(app.texts()).toContain("今日概览");
 });

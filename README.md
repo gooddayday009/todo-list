@@ -4,9 +4,8 @@
 
 ## 界面预览
 
-| 今日清单 | 历史报表 |
-| --- | --- |
-| ![今日概览、待办清单与快速添加](docs/images/today.png) | ![按日查看任务完成情况的历史报表](docs/images/history.png) |
+<img width="680" height="770" alt="image" src="https://github.com/user-attachments/assets/82fcdd48-b873-47c8-b6a4-495326ef6586" />
+<img width="706" height="699" alt="image" src="https://github.com/user-attachments/assets/ef54d925-531a-4597-bf6e-182a7875a6e9" />
 
 ## 核心功能
 

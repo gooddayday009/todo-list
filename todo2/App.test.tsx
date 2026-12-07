@@ -1,8 +1,8 @@
 import { expect, open, test, type App } from "nsh/test";
 
-// 真窗口上指针移入会先触发悬停展开，紧接着的点击又会把面板收起，所以按结果补按一次。
+// 真窗口上指针移入可能已触发悬停展开，先按状态判断再点击展开按钮。
 async function expand(app: App) {
-  await app.press("label:展开面板");
+  if (!app.texts().includes("今日概览")) await app.press("label:展开面板");
   if (!app.texts().includes("今日概览")) await app.press("label:展开面板");
 }
 
@@ -91,4 +91,22 @@ test("滚动清单、设置页和拖动透明度滑条不崩溃", async () => {
   await app.scroll("id:settings-scroll", 400);
   await app.scroll("id:settings-scroll", -400);
   expect(app.texts()).toContain("设置");
+});
+
+test("行内编辑槽与群机器人三平台选项卡可正常切换", async () => {
+  const app = await open("./App.tsx", { platform: "windows" });
+  await expand(app);
+  await app.setViewport(420, 580);
+  await app.hover("text:刷新验证任务");
+  await app.press("label:设提醒");
+  expect(app.texts()).toContain("富文本备注");
+  await app.press("text:取消");
+
+  await app.press("label:设置");
+  expect(app.texts()).toContain("启用企业微信推送");
+  await app.press("text:飞书");
+  expect(app.texts()).toContain("启用飞书推送");
+  expect(app.texts()).toContain("签名密钥（开启加签时填写）");
+  await app.press("text:钉钉");
+  expect(app.texts()).toContain("启用钉钉推送");
 });

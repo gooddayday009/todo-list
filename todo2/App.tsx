@@ -13,11 +13,11 @@ import icChevronRight from "./assets/icons/chevron-right.svg";
 import icChevronUp from "./assets/icons/chevron-up.svg";
 import icDockLeft from "./assets/icons/dock-left.svg";
 import icDockRight from "./assets/icons/dock-right.svg";
+import icEdit from "./assets/icons/edit.svg";
 import icEnter from "./assets/icons/enter.svg";
-import icHistory from "./assets/icons/history.svg";
-import icMore from "./assets/icons/more.svg";
-import icSettings from "./assets/icons/settings.svg";
+import icNote from "./assets/icons/note.svg";
 import icTodoList from "./assets/icons/todo-list.svg";
+import icTrash from "./assets/icons/trash.svg";
 
 // 沿用原项目字体栈，避免回落到系统默认粗黑体。
 const FONT_FAMILY = '"Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif';
@@ -27,13 +27,32 @@ function Icon(props: { src: typeof icCheck; size?: number; width?: number; heigh
   return <Image src={props.src} style={{ width: props.width ?? props.size ?? 12, height: props.height ?? props.size ?? 12, flexShrink: 0, objectFit: "contain", tintColor: props.color }} />;
 }
 
-const GREEN = "#87e2b6";
-const CYAN = "#9acddd";
-const RED_TEXT = "#ff8d84";
-const TEXT = "rgba(255,255,255,0.96)";
-const SECONDARY = "rgba(255,255,255,0.68)";
-const FAINT = "rgba(255,255,255,0.52)";
-const GLASS_BORDER = "rgba(255,255,255,0.2)";
+// 曜石一体舱（Obsidian Pod）色阶：高密度深色表面阶梯杜绝浅色桌面文字穿透，单点翡翠绿承载焦点。
+const GREEN = "#5CE0A0";
+const GREEN_SOFT = "rgba(92,224,160,0.13)";
+const GREEN_BORDER = "rgba(92,224,160,0.32)";
+const GREEN_INK = "#0B2117";
+const CYAN = "#8CC8DC";
+const CYAN_SOFT = "rgba(140,200,220,0.11)";
+const DANGER = "#EB5757";
+const RED_TEXT = "#FF9B96";
+const DANGER_SOFT = "rgba(235,87,87,0.12)";
+const DANGER_BORDER = "rgba(235,87,87,0.34)";
+const CARD_BG = "#191C22";
+const ROW_BG = "#171A20";
+const ROW_HOVER = "#1F232B";
+const INPUT_BG = "#0D0F13";
+const TEXT = "#F0F2F5";
+const SECONDARY = "#9BA1AE";
+const FAINT = "#687080";
+const HAIRLINE = "rgba(255,255,255,0.08)";
+const GLASS_BORDER = "rgba(255,255,255,0.14)";
+
+// NSH 透明窗口不模糊宿主桌面底层内容，将 70%~100% 映射为 0.85~0.975 的高密度不透明度区间以保证浅色背景可读性。
+function shellAlpha() {
+  const ratio = (Math.min(100, Math.max(70, opacity())) - 70) / 30;
+  return (0.85 + ratio * 0.125).toFixed(3);
+}
 
 const tasks = signal<Task[]>([]);
 const expanded = signal(false);
@@ -55,6 +74,7 @@ const resetDone = signal(false);
 const pillHovered = signal(false);
 const inputFocusedSig = signal(false);
 const channels = signal<Channel[]>([]);
+const activeWebhookPlatform = signal<Channel["platform"]>("wecom");
 const webhookDirty = signal(false);
 const webhookBusy = signal(false);
 const webhookPlatforms = [
@@ -65,12 +85,10 @@ const webhookPlatforms = [
 const webhookMessage = signal("");
 const editingId = signal<number | null>(null);
 const pillMenu = signal(false);
-const taskMenu = signal<number | null>(null);
 const editMode = signal<"title" | "remind" | "note">("title");
 const editTitle = signal("");
 const editReminder = signal("");
 let noteEditor: RichEditorSession | null = null;
-let editingFlipUp = false;
 const pointerInside = signal<boolean | null>(null);
 const backupBusy = signal(false);
 let quickInput: InputRef | null = null;
@@ -125,6 +143,27 @@ function parseQuickSyntax(raw: string): { title: string; remindAt: number | null
   const remindAt = Number(m[2]) < 24 && Number(m[3]) < 60 ? at.getTime() : null;
   const title = remindAt === null ? raw.trim() : raw.replace(m[0], "").trim() || raw.trim();
   return { title, remindAt };
+}
+
+function parseReminderInput(raw: string): number | null | "invalid" {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^\d{4}-\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2}$/.test(trimmed)) {
+    const [ymd, hm] = trimmed.split(/\s+/);
+    const [y, mo, d] = ymd.split("-").map(Number);
+    const [h, mi] = hm.split(":").map(Number);
+    if (h >= 24 || mi >= 60) return "invalid";
+    const dt = new Date(y, mo - 1, d, h, mi, 0, 0);
+    return Number.isFinite(dt.getTime()) ? dt.getTime() : "invalid";
+  }
+  const quick = parseQuickSyntax(trimmed);
+  if (quick.remindAt !== null && quick.title === trimmed) return quick.remindAt;
+  const onlyTime = trimmed.match(/^(明天|后天)?\s*([0-9]{1,2}):([0-9]{2})$/);
+  if (onlyTime && Number(onlyTime[2]) < 24 && Number(onlyTime[3]) < 60) {
+    return parseQuickSyntax(`_ ${trimmed}`).remindAt ?? "invalid";
+  }
+  const fallback = new Date(trimmed.replace(" ", "T")).getTime();
+  return Number.isFinite(fallback) ? fallback : "invalid";
 }
 
 function refresh() {
@@ -215,7 +254,6 @@ function changeMode(open: boolean) {
   if (open && pointerInside() === false) pointerInside.set(null);
   if (!open) {
     stopPointerWatch();
-    taskMenu.set(null);
     inputFocusedSig.set(false);
     if (page() === "history" || (page() === "settings" && !webhookDirty())) {
       page.set("today");
@@ -238,7 +276,7 @@ function changeMode(open: boolean) {
 function canCollapse() {
   const editingInput = inputFocusedSig() && island?.state()?.focused !== false;
   return expanded() && pointerInside() === false && editingId() === null
-    && !pillMenu() && taskMenu() === null && !editingInput && !backupBusy();
+    && !pillMenu() && !editingInput && !backupBusy();
 }
 
 function dock(side: "left" | "right" | "top") {
@@ -255,7 +293,8 @@ function dock(side: "left" | "right" | "top") {
   dockMode.set(side);
   expanded.set(false);
   pillMenu.set(false);
-  taskMenu.set(null);
+  editingId.set(null);
+  noteEditor = null;
   inputFocusedSig.set(false);
   const size = side === "top" ? { width: 100, height: 16 } : { width: 16, height: 100 };
   let x: number;
@@ -308,7 +347,8 @@ function resetPosition() {
   dockHovered.set(false);
   dockMode.set("none");
   expanded.set(false);
-  taskMenu.set(null);
+  editingId.set(null);
+  noteEditor = null;
   inputFocusedSig.set(false);
   const size = { width: 380, height: 64 };
   const origin = {
@@ -395,6 +435,10 @@ function shiftMonth(delta: number) {
 }
 
 function openPage(next: "today" | "history" | "settings") {
+  if (next !== "today") {
+    editingId.set(null);
+    noteEditor = null;
+  }
   if (next === "history") {
     const today = localDay(new Date());
     historyMonth.set(today.slice(0, 7));
@@ -410,14 +454,26 @@ function openPage(next: "today" | "history" | "settings") {
   }
 }
 
-function startEdit(task: Task, mode: "title" | "remind" | "note", flipUp: boolean) {
+function startEdit(task: Task, mode: "title" | "remind" | "note") {
+  if (editingId() === task.id && editMode() === mode) {
+    cancelEdit();
+    return;
+  }
   error.set("");
   editTitle.set(task.title);
   const at = task.remindAt == null ? null : new Date(task.remindAt);
   editReminder.set(at ? `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}-${String(at.getDate()).padStart(2, "0")} ${fmtHHMM(at.getTime())}` : "");
   noteEditor = mode === "note" ? createRichEditor({ content: task.note, format: "html" }) : null;
-  editingFlipUp = flipUp;
   editingId.set(task.id);
+  editMode.set(mode);
+}
+
+function switchEditTab(task: Task, mode: "title" | "remind" | "note") {
+  if (editMode() === mode) return;
+  error.set("");
+  if (mode === "note" && !noteEditor) {
+    noteEditor = createRichEditor({ content: task.note, format: "html" });
+  }
   editMode.set(mode);
 }
 
@@ -429,17 +485,16 @@ function commitEdit() {
       const title = editTitle().trim();
       if (title) Tasks.rename(id, title);
     } else if (editMode() === "remind") {
-      const time = editReminder().trim();
-      const remindAt = time ? new Date(time.replace(" ", "T")).getTime() : null;
-      if (remindAt !== null && !Number.isFinite(remindAt)) {
-        error.set("提醒时间格式应为 年-月-日 时:分");
+      const parsed = parseReminderInput(editReminder());
+      if (parsed === "invalid") {
+        error.set("支持 14:30、明天 09:00 或 年-月-日 时:分");
         return;
       }
-      Tasks.setReminder(id, remindAt);
+      Tasks.setReminder(id, parsed);
     } else {
       const note = noteEditor?.getHTML() ?? "";
       if ((noteEditor?.getText() ?? "").length > 255) {
-        error.set("正文不能超过 255 字");
+        error.set("备注不能超过 255 字");
         return;
       }
       Tasks.setNote(id, note);
@@ -457,11 +512,42 @@ function cancelEdit() {
   noteEditor = null;
   error.set("");
 }
+
 function notePreview(html: string) {
   return html.replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
 }
 
-function CircleButton(props: { size: number; onPress: () => void; accessibilityLabel?: string; children: JSX.Element }) {
+function IconButton(props: { size?: number; radius?: number; onPress: () => void; accessibilityLabel?: string; tooltip?: string; danger?: boolean; children: JSX.Element }) {
+  const hovered = signal(false);
+  const sz = props.size ?? 26;
+  return <View
+    onMouseEnter={() => hovered.set(true)}
+    onMouseLeave={() => hovered.set(false)}
+    onPress={props.onPress}
+    role="button"
+    tooltip={props.tooltip}
+    accessibilityLabel={props.accessibilityLabel}
+    style={{ width: sz, height: sz, flexShrink: 0, borderRadius: props.radius ?? 8, backgroundColor: hovered() ? (props.danger ? DANGER_SOFT : "rgba(255,255,255,0.1)") : "transparent", alignItems: "center", justifyContent: "center" }}
+  >{props.children}</View>;
+}
+
+const openTasksSig = computed(() => tasks().filter((task) => task.status === 0));
+const nextTaskSig = computed(() => [...openTasksSig()].sort((a, b) => (a.remindAt ?? Infinity) - (b.remindAt ?? Infinity))[0]);
+const overdueTasksSig = computed(() => openTasksSig().filter(isOverdue));
+
+function capsuleSummary() {
+  const late = overdueTasksSig();
+  if (late.length === 1) return `「${late[0].title}」已过期,请及时处理`;
+  if (late.length > 1) return `「${late[0].title}」等 ${late.length} 项已过期,请及时处理`;
+  return openTasksSig().length ? `今日 ${openTasksSig().length} 项 · 下一项:${nextTaskSig()?.title ?? ""}` : "今日无任务 · 悬停展开添加";
+}
+
+function beginWindowDrag() {
+  clearHoverTimers();
+  if (IslandInput.beginDrag()) dragStartBounds = targetBounds ?? island?.state()?.bounds ?? null;
+}
+
+function SegmentTab(props: { label: string; active: () => boolean; accessibilityLabel: string; onPress: () => void }) {
   const hovered = signal(false);
   return <View
     onMouseEnter={() => hovered.set(true)}
@@ -469,8 +555,58 @@ function CircleButton(props: { size: number; onPress: () => void; accessibilityL
     onPress={props.onPress}
     role="button"
     accessibilityLabel={props.accessibilityLabel}
-    style={{ width: props.size, height: props.size, flexShrink: 0, borderRadius: Math.ceil(props.size / 2), borderWidth: 1, borderColor: "rgba(255,255,255,0.18)", backgroundColor: hovered() ? "rgba(255,255,255,0.2)" : "rgba(255,255,255,0.08)", alignItems: "center", justifyContent: "center" }}
-  >{props.children}</View>;
+    style={{
+      paddingHorizontal: 9,
+      height: 24,
+      borderRadius: 6,
+      backgroundColor: props.active() ? ROW_HOVER : hovered() ? "rgba(255,255,255,0.05)" : "transparent",
+      boxShadow: props.active() ? "inset 0 1px 0 rgba(255,255,255,0.08)" : "none",
+      alignItems: "center",
+      justifyContent: "center",
+    }}
+  >
+    <Text style={{ fontFamily: FONT_FAMILY, color: props.active() ? TEXT : hovered() ? SECONDARY : FAINT, fontSize: 11.5, fontWeight: props.active() ? "600" : "400" }}>{props.label}</Text>
+  </View>;
+}
+
+// 展开态曜石一体舱顶栏：左侧保留实时摘要与窗口拖动手感，右侧集成分段切换器与收起按钮。
+function UnifiedHeader() {
+  const alarming = () => overdueTasksSig().length > 0;
+  const closeHovered = signal(false);
+  return <View
+    onContextMenu={openPillContextMenu}
+    style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, paddingHorizontal: 14, paddingTop: 11, paddingBottom: 10, borderBottomWidth: 1, borderBottomColor: HAIRLINE }}
+  >
+    <View
+      testID="pill-body"
+      onPressDown={clearHoverTimers}
+      onPanStart={beginWindowDrag}
+      style={{ flex: 1, minWidth: 0, height: 28, flexDirection: "row", alignItems: "center", gap: 7 }}
+    >
+      <View style={{ pointerEvents: "none", width: 7, height: 7, borderRadius: 4, flexShrink: 0, backgroundColor: alarming() ? DANGER : openTasksSig().length > 0 ? GREEN : FAINT }} />
+      <Text style={{ pointerEvents: "none", fontFamily: FONT_FAMILY, color: TEXT, fontSize: 12.5, fontWeight: "600", flexShrink: 0 }}>todo2</Text>
+      <View style={{ pointerEvents: "none", width: 1, height: 11, backgroundColor: GLASS_BORDER, flexShrink: 0 }} />
+      <Text style={{ pointerEvents: "none", fontFamily: FONT_FAMILY, color: alarming() ? RED_TEXT : SECONDARY, fontSize: 11.5, flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>{capsuleSummary()}</Text>
+    </View>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 2, padding: 2, borderRadius: 8, backgroundColor: INPUT_BG, borderWidth: 1, borderColor: HAIRLINE }}>
+        <SegmentTab label="今日" active={() => page() === "today"} accessibilityLabel="今日清单" onPress={() => openPage("today")} />
+        <SegmentTab label="历史" active={() => page() === "history"} accessibilityLabel="历史报表" onPress={() => openPage("history")} />
+        <SegmentTab label="设置" active={() => page() === "settings"} accessibilityLabel="设置" onPress={() => openPage("settings")} />
+      </View>
+      <View
+        onMouseEnter={() => closeHovered.set(true)}
+        onMouseLeave={() => closeHovered.set(false)}
+        onPress={() => changeMode(false)}
+        role="button"
+        accessibilityLabel="收起面板"
+        tooltip="收起面板"
+        style={{ width: 28, height: 28, borderRadius: 8, borderWidth: 1, borderColor: HAIRLINE, backgroundColor: closeHovered() ? ROW_HOVER : "rgba(255,255,255,0.04)", alignItems: "center", justifyContent: "center" }}
+      >
+        <Icon src={icChevronUp} size={11} color={closeHovered() ? TEXT : SECONDARY} />
+      </View>
+    </View>
+  </View>;
 }
 
 // NSH 组件只执行一次（Solid 语义），在 JSX 表达式里调用才会随信号重算。
@@ -479,120 +615,165 @@ function OverviewCard() {
 }
 
 function overviewCardView() {
-  const open = tasks().filter((task) => task.status === 0);
+  const open = openTasksSig();
   const done = tasks().filter((task) => task.status === 1);
-  const overdue = open.filter(isOverdue);
+  const overdue = overdueTasksSig();
   const total = open.length + done.length;
   const progress = total ? Math.round((done.length / total) * 100) : 0;
   const reminds = open.map((task) => task.remindAt).filter((value): value is number => value != null);
   const nextRemind = reminds.length ? Math.min(...reminds) : null;
-  return <View style={{ borderRadius: 18, backgroundImage: "linear-gradient(120deg, rgba(135,226,182,0.1), rgba(135,226,182,0.02))", borderWidth: 1, borderColor: overdue.length ? "rgba(255,105,92,0.45)" : "rgba(135,226,182,0.16)", paddingVertical: 15, paddingHorizontal: 16, gap: 12 }}>
-    <View style={{ flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between" }}>
-      <View style={{ gap: 2 }}>
-        <Text style={{ fontFamily: FONT_FAMILY, color: SECONDARY, fontSize: 11, letterSpacing: 1 }}>今日概览</Text>
-        <View style={{ flexDirection: "row", alignItems: "baseline", gap: 5 }}>
-          <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 38, fontWeight: "600", letterSpacing: -1.5 }}>{open.length}</Text>
-          <Text style={{ fontFamily: FONT_FAMILY, color: SECONDARY, fontSize: 12 }}>项待办</Text>
-          {overdue.length > 0 && <Text style={{ fontFamily: FONT_FAMILY, color: "#ff6b61", fontSize: 11.5 }}>· {overdue.length} 项已过期</Text>}
+  return <View style={{ borderRadius: 14, backgroundColor: CARD_BG, borderWidth: 1, borderColor: overdue.length ? DANGER_BORDER : HAIRLINE, boxShadow: "inset 0 1px 0 rgba(255,255,255,0.05)", paddingVertical: 11, paddingHorizontal: 14, gap: 9 }}>
+    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+      <View style={{ flexDirection: "row", alignItems: "baseline", gap: 6, flexShrink: 1, minWidth: 0 }}>
+        <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 26, fontWeight: "600", fontVariant: "tabular-nums", lineHeight: 28 }}>{open.length}</Text>
+        <Text style={{ fontFamily: FONT_FAMILY, color: SECONDARY, fontSize: 12 }}>项待办</Text>
+        {overdue.length > 0 && <View style={{ backgroundColor: DANGER_SOFT, borderWidth: 1, borderColor: DANGER_BORDER, borderRadius: 6, paddingHorizontal: 6, paddingVertical: 1 }}>
+          <Text style={{ fontFamily: FONT_FAMILY, color: RED_TEXT, fontSize: 11, fontWeight: "500", fontVariant: "tabular-nums" }}>{overdue.length} 项已到期</Text>
+        </View>}
+      </View>
+      <View style={{ alignItems: "flex-end", gap: 2, flexShrink: 0 }}>
+        <Text style={{ fontFamily: FONT_FAMILY, color: FAINT, fontSize: 10.5 }}>今日概览</Text>
+        <Text style={{ fontFamily: FONT_FAMILY, color: SECONDARY, fontSize: 11 }}>下一提醒 <Text style={{ fontFamily: FONT_FAMILY, color: nextRemind !== null ? CYAN : FAINT, fontWeight: "500", fontVariant: "tabular-nums" }}>{nextRemind !== null ? fmtRemindLabel(nextRemind) : "暂无"}</Text></Text>
+      </View>
+    </View>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+      <View style={{ flex: 1, height: 5, borderRadius: 3, backgroundColor: "rgba(255,255,255,0.07)" }}>
+        <View style={{ height: 5, borderRadius: 3, width: `${progress}%`, backgroundColor: GREEN }} />
+      </View>
+      <Text style={{ fontFamily: FONT_FAMILY, color: FAINT, fontSize: 11, fontVariant: "tabular-nums", flexShrink: 0 }}>已完成 <Text style={{ fontFamily: FONT_FAMILY, color: TEXT }}>{done.length}</Text>/{total} ({progress}%)</Text>
+    </View>
+  </View>;
+}
+
+// 行内展开编辑槽：输入时仅读取信号访问器而不重建 Input 节点，避免按键丢焦点。
+function TaskInlineEditor(props: { task: Task }) {
+  const inputStyle = { flex: 1, height: 32, borderWidth: 1, borderColor: GLASS_BORDER, borderRadius: 8, backgroundColor: INPUT_BG, color: TEXT, placeholderColor: FAINT, caretColor: GREEN, fontFamily: FONT_FAMILY, fontSize: 12.5, paddingHorizontal: 10 };
+  return <View style={{ marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderTopColor: HAIRLINE, gap: 8 }}>
+    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+        {([
+          { mode: "title", label: "标题" },
+          { mode: "remind", label: "提醒时间" },
+          { mode: "note", label: "富文本备注" },
+        ] as const).map((tab) => <View
+          onPress={() => switchEditTab(props.task, tab.mode)}
+          role="button"
+          style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, backgroundColor: editMode() === tab.mode ? ROW_HOVER : "transparent" }}
+        >
+          <Text style={{ fontFamily: FONT_FAMILY, color: editMode() === tab.mode ? TEXT : FAINT, fontSize: 11, fontWeight: editMode() === tab.mode ? "600" : "400" }}>{tab.label}</Text>
+        </View>)}
+      </View>
+      {editMode() === "remind" && <Text style={{ fontFamily: FONT_FAMILY, color: FAINT, fontSize: 10.5 }}>如 17:30 · 留空清除</Text>}
+    </View>
+
+    {editMode() === "title" && <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+      <Input value={editTitle()} onChange={(event) => editTitle.set(event.value)} onSubmit={commitEdit} onFocus={() => inputFocusedSig.set(true)} onBlur={() => inputFocusedSig.set(false)} autoFocus placeholder="输入任务标题" style={inputStyle} />
+      <View onPress={cancelEdit} role="button" style={{ height: 32, paddingHorizontal: 10, borderRadius: 8, backgroundColor: "rgba(255,255,255,0.06)", justifyContent: "center" }}>
+        <Text style={{ fontFamily: FONT_FAMILY, color: SECONDARY, fontSize: 11.5 }}>取消</Text>
+      </View>
+      <View onPress={commitEdit} role="button" style={{ height: 32, paddingHorizontal: 12, borderRadius: 8, backgroundColor: GREEN, justifyContent: "center" }}>
+        <Text style={{ fontFamily: FONT_FAMILY, color: GREEN_INK, fontSize: 11.5, fontWeight: "600" }}>保存</Text>
+      </View>
+    </View>}
+
+    {editMode() === "remind" && <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+      <Input value={editReminder()} onChange={(event) => editReminder.set(event.value)} onSubmit={commitEdit} onFocus={() => inputFocusedSig.set(true)} onBlur={() => inputFocusedSig.set(false)} autoFocus placeholder="17:30 / 明天 09:00 / 2026-12-06 17:30" style={inputStyle} />
+      {props.task.remindAt != null && <View onPress={() => { editReminder.set(""); commitEdit(); }} role="button" style={{ height: 32, paddingHorizontal: 9, borderRadius: 8, backgroundColor: DANGER_SOFT, justifyContent: "center" }}>
+        <Text style={{ fontFamily: FONT_FAMILY, color: RED_TEXT, fontSize: 11.5 }}>清除</Text>
+      </View>}
+      <View onPress={cancelEdit} role="button" style={{ height: 32, paddingHorizontal: 10, borderRadius: 8, backgroundColor: "rgba(255,255,255,0.06)", justifyContent: "center" }}>
+        <Text style={{ fontFamily: FONT_FAMILY, color: SECONDARY, fontSize: 11.5 }}>取消</Text>
+      </View>
+      <View onPress={commitEdit} role="button" style={{ height: 32, paddingHorizontal: 12, borderRadius: 8, backgroundColor: GREEN, justifyContent: "center" }}>
+        <Text style={{ fontFamily: FONT_FAMILY, color: GREEN_INK, fontSize: 11.5, fontWeight: "600" }}>保存</Text>
+      </View>
+    </View>}
+
+    {editMode() === "note" && <View style={{ gap: 6 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+        {(["bold", "italic", "underline"] as const).map((mark) => <View onPress={() => noteEditor?.run(toggleMark(mark))} role="button" style={{ minWidth: 24, height: 22, borderRadius: 6, backgroundColor: ROW_HOVER, borderWidth: 1, borderColor: HAIRLINE, alignItems: "center", justifyContent: "center", paddingHorizontal: 5 }}>
+          <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 11.5, fontWeight: mark === "bold" ? "700" : "400", fontStyle: mark === "italic" ? "italic" : "normal", textDecorationLine: mark === "underline" ? "underline" : "none" }}>{mark === "bold" ? "B" : mark === "italic" ? "I" : "U"}</Text>
+        </View>)}
+        <Text style={{ fontFamily: FONT_FAMILY, marginLeft: "auto", color: FAINT, fontSize: 10.5 }}>最多 255 字</Text>
+      </View>
+      <RichEditor editor={noteEditor} placeholder="补充任务详情…" style={{ minHeight: 72, maxHeight: 132, borderRadius: 8, borderWidth: 1, borderColor: GLASS_BORDER, backgroundColor: INPUT_BG, padding: 8 }} styles={{ root: { color: TEXT }, content: { color: TEXT, fontFamily: FONT_FAMILY, fontSize: 12.5 } }} />
+      <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 6 }}>
+        <View onPress={cancelEdit} role="button" style={{ height: 28, paddingHorizontal: 10, borderRadius: 7, backgroundColor: "rgba(255,255,255,0.06)", justifyContent: "center" }}>
+          <Text style={{ fontFamily: FONT_FAMILY, color: SECONDARY, fontSize: 11.5 }}>取消</Text>
+        </View>
+        <View onPress={commitEdit} role="button" style={{ height: 28, paddingHorizontal: 12, borderRadius: 7, backgroundColor: GREEN, justifyContent: "center" }}>
+          <Text style={{ fontFamily: FONT_FAMILY, color: GREEN_INK, fontSize: 11.5, fontWeight: "600" }}>保存备注</Text>
         </View>
       </View>
-      <View style={{ flexDirection: "row", gap: 6 }}>
-        <CircleButton size={28} onPress={() => openPage("history")} accessibilityLabel="历史报表">
-          <Icon src={icHistory} size={13} color={SECONDARY} />
-        </CircleButton>
-        <CircleButton size={28} onPress={() => openPage("settings")} accessibilityLabel="设置">
-          <Icon src={icSettings} size={13} color={SECONDARY} />
-        </CircleButton>
-      </View>
-    </View>
-    <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
-      <Text style={{ fontFamily: FONT_FAMILY, color: SECONDARY, fontSize: 11 }}>已完成 <Text style={{ fontFamily: FONT_FAMILY, color: TEXT }}>{done.length}</Text> / {total}</Text>
-      <Text style={{ fontFamily: FONT_FAMILY, color: SECONDARY, fontSize: 11 }}>下一提醒 <Text style={{ fontFamily: FONT_FAMILY, color: CYAN }}>{nextRemind !== null ? fmtHHMM(nextRemind) : "暂无"}</Text></Text>
-    </View>
-    <View style={{ height: 3, borderRadius: 2, backgroundColor: "rgba(255,255,255,0.08)" }}>
-      <View style={{ height: 3, borderRadius: 2, width: `${progress}%`, backgroundColor: GREEN }} />
-    </View>
+    </View>}
+
+    {error() !== "" && <Text style={{ fontFamily: FONT_FAMILY, color: RED_TEXT, fontSize: 11, numberOfLines: 2 }}>{error()}</Text>}
   </View>;
 }
 
-function MenuItem(props: { label: string; danger?: boolean; onPress: () => void }) {
-  const hovered = signal(false);
-  return <View onMouseEnter={() => hovered.set(true)} onMouseLeave={() => hovered.set(false)} onPress={props.onPress} role="button" style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: hovered() ? "rgba(255,255,255,0.1)" : "transparent" }}>
-    <Text style={{ fontFamily: FONT_FAMILY, color: props.danger ? "#ff6961" : TEXT, fontSize: 12 }}>{props.label}</Text>
-  </View>;
-}
-
-const menuCard = { position: "absolute" as const, zIndex: 30, minWidth: 132, borderRadius: 12, backgroundColor: "rgba(28,30,34,0.96)", borderWidth: 1, borderColor: "rgba(255,255,255,0.14)", boxShadow: "0 12px 32px rgba(0,0,0,0.5)", padding: 4, gap: 2 };
-
-function TaskEditorOverlay() {
-  return <View style={{ position: "absolute", right: 0, ...(editingFlipUp ? { bottom: 50 } : { top: 50 }), width: 296, zIndex: 25, borderRadius: 12, backgroundColor: "rgba(28,30,34,0.97)", borderWidth: 1, borderColor: "rgba(100,210,255,0.35)", boxShadow: "0 12px 32px rgba(0,0,0,0.5)", padding: 8, gap: 6 }}>
-    {editMode() === "title" && <Input value={editTitle()} onChange={(event) => editTitle.set(event.value)} onSubmit={commitEdit} onBlur={commitEdit} autoFocus placeholder="任务标题" style={{ height: 30, borderWidth: 1, borderColor: "rgba(100,210,255,0.5)", borderRadius: 8, backgroundColor: "rgba(255,255,255,0.1)", color: TEXT, fontFamily: FONT_FAMILY, fontSize: 13, paddingHorizontal: 8 }} />}
-    {editMode() === "remind" && <>
-      <Input value={editReminder()} onChange={(event) => editReminder.set(event.value)} onSubmit={commitEdit} autoFocus placeholder="2026-11-25 14:30" style={{ height: 30, borderWidth: 1, borderColor: "rgba(100,210,255,0.5)", borderRadius: 8, backgroundColor: "rgba(255,255,255,0.1)", color: TEXT, fontFamily: FONT_FAMILY, fontSize: 13, paddingHorizontal: 8 }} />
-      <Text style={{ fontFamily: FONT_FAMILY, color: FAINT, fontSize: 10 }}>格式 年-月-日 时:分 · 留空清除提醒</Text>
-    </>}
-    {editMode() === "note" && <>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
-        {(["bold", "italic", "underline"] as const).map((mark) => <View onPress={() => noteEditor?.run(toggleMark(mark))} role="button" style={{ minWidth: 22, height: 22, borderRadius: 6, backgroundColor: "rgba(255,255,255,0.12)", alignItems: "center", justifyContent: "center", paddingHorizontal: 4 }}>
-          <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 12, fontWeight: mark === "bold" ? "700" : "400", fontStyle: mark === "italic" ? "italic" : "normal", textDecorationLine: mark === "underline" ? "underline" : "none" }}>{mark === "bold" ? "B" : mark === "italic" ? "I" : "U"}</Text>
-        </View>)}
-        <Text style={{ fontFamily: FONT_FAMILY, marginLeft: "auto", color: FAINT, fontSize: 11 }}>{(noteEditor?.getText() ?? "").length}/255</Text>
-      </View>
-      <RichEditor editor={noteEditor} placeholder="补充任务详情" style={{ minHeight: 80, maxHeight: 150, borderRadius: 8, backgroundColor: "rgba(255,255,255,0.06)", padding: 6 }} styles={{ root: { color: TEXT }, content: { color: TEXT, fontFamily: FONT_FAMILY, fontSize: 12.5 } }} />
-    </>}
-    {error() && <Text style={{ fontFamily: FONT_FAMILY, color: RED_TEXT, fontSize: 10, numberOfLines: 2 }}>{error()}</Text>}
-    <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
-      <View onPress={cancelEdit} role="button" style={{ paddingHorizontal: 10, paddingVertical: 4, borderRadius: 7, backgroundColor: "rgba(255,255,255,0.08)" }}><Text style={{ fontFamily: FONT_FAMILY, color: SECONDARY, fontSize: 11 }}>取消</Text></View>
-      <View onPress={commitEdit} role="button" style={{ paddingHorizontal: 10, paddingVertical: 4, borderRadius: 7, backgroundColor: "rgba(135,226,182,0.14)", borderWidth: 1, borderColor: "rgba(135,226,182,0.3)" }}><Text style={{ fontFamily: FONT_FAMILY, color: GREEN, fontSize: 11 }}>保存</Text></View>
-    </View>
-  </View>;
-}
-
-function TaskRow(props: { task: Task; index: number; total: number }) {
+function TaskRow(props: { task: Task }) {
   const rowHovered = signal(false);
   const checkHovered = signal(false);
-  const moreHovered = signal(false);
-  const flipUp = () => props.index >= Math.max(0, props.total - 3);
   const preview = () => notePreview(props.task.note);
+  const isEditing = () => editingId() === props.task.id;
+  const overdue = () => isOverdue(props.task);
+  const done = () => props.task.status === 1;
   return <View
     onMouseEnter={() => rowHovered.set(true)}
     onMouseLeave={() => rowHovered.set(false)}
-    style={{ position: "relative", flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 10, paddingVertical: 11, minHeight: 42, borderRadius: 12, borderWidth: 1, borderColor: isOverdue(props.task) ? "rgba(255,105,92,0.14)" : props.task.status === 1 ? "transparent" : "rgba(255,255,255,0.045)", backgroundColor: rowHovered() ? "rgba(255,255,255,0.07)" : isOverdue(props.task) ? "rgba(255,105,92,0.05)" : props.task.status === 1 ? "transparent" : "rgba(255,255,255,0.025)" }}
+    style={{
+      paddingHorizontal: 11,
+      paddingVertical: 9,
+      borderRadius: 10,
+      borderWidth: 1,
+      borderColor: isEditing() ? GLASS_BORDER : overdue() ? DANGER_BORDER : done() ? "rgba(255,255,255,0.04)" : HAIRLINE,
+      backgroundColor: isEditing() ? CARD_BG : rowHovered() ? ROW_HOVER : overdue() ? DANGER_SOFT : done() ? "rgba(255,255,255,0.025)" : ROW_BG,
+    }}
   >
-    <View
-      onMouseEnter={() => checkHovered.set(true)}
-      onMouseLeave={() => checkHovered.set(false)}
-      onPress={() => run(() => Tasks.complete(props.task.id, props.task.status === 0))}
-      role="checkbox"
-      style={{ width: 17, height: 17, borderRadius: 9, borderWidth: 1.5, borderColor: props.task.status === 1 || checkHovered() ? GREEN : "rgba(255,255,255,0.35)", backgroundColor: props.task.status === 1 ? GREEN : "transparent", alignItems: "center", justifyContent: "center" }}
-    >
-      {props.task.status === 1 && <Icon src={icCheckBold} size={10} color="#10241a" />}
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 22 }}>
+      <View
+        onMouseEnter={() => checkHovered.set(true)}
+        onMouseLeave={() => checkHovered.set(false)}
+        onPress={() => run(() => Tasks.complete(props.task.id, props.task.status === 0))}
+        role="checkbox"
+        accessibilityLabel={done() ? "标记为未完成" : "标记为已完成"}
+        style={{ width: 16, height: 16, borderRadius: 5, flexShrink: 0, borderWidth: 1.5, borderColor: done() || checkHovered() ? GREEN : "rgba(255,255,255,0.3)", backgroundColor: done() ? GREEN : "transparent", alignItems: "center", justifyContent: "center" }}
+      >
+        {done() && <Icon src={icCheckBold} size={9} color={GREEN_INK} />}
+      </View>
+
+      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+        <Text style={{ fontFamily: FONT_FAMILY, numberOfLines: 1, color: done() ? FAINT : overdue() ? RED_TEXT : TEXT, fontSize: 12.5, fontWeight: done() ? "400" : "500", textDecorationLine: done() ? "line-through" : "none" }}>{props.task.title}</Text>
+        {preview() !== "" && <Text style={{ fontFamily: FONT_FAMILY, numberOfLines: 1, color: FAINT, fontSize: 11 }}>{preview()}</Text>}
+      </View>
+
+      {props.task.remindAt != null && <View
+        onPress={() => startEdit(props.task, "remind")}
+        role="button"
+        tooltip="修改提醒时间"
+        style={{ opacity: props.task.remindFiredAt != null && !overdue() ? 0.45 : 1, backgroundColor: overdue() ? "rgba(235,87,87,0.2)" : CYAN_SOFT, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6, flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}
+      >
+        <Icon src={icAlarm} size={10} color={overdue() ? RED_TEXT : CYAN} />
+        <Text style={{ fontFamily: FONT_FAMILY, color: overdue() ? RED_TEXT : CYAN, fontSize: 11, fontVariant: "tabular-nums" }}>{fmtRemindLabel(props.task.remindAt)}</Text>
+      </View>}
+
+      {(rowHovered() || isEditing()) && <View style={{ flexDirection: "row", alignItems: "center", gap: 2, flexShrink: 0 }}>
+        <IconButton size={24} radius={6} tooltip={props.task.remindAt != null ? "修改提醒" : "设提醒"} accessibilityLabel="设提醒" onPress={() => startEdit(props.task, "remind")}>
+          <Icon src={icAlarm} size={11} color={SECONDARY} />
+        </IconButton>
+        <IconButton size={24} radius={6} tooltip={props.task.note ? "编辑备注" : "写备注"} accessibilityLabel="写备注" onPress={() => startEdit(props.task, "note")}>
+          <Icon src={icNote} size={11} color={props.task.note ? CYAN : SECONDARY} />
+        </IconButton>
+        <IconButton size={24} radius={6} tooltip="重命名" accessibilityLabel="编辑标题" onPress={() => startEdit(props.task, "title")}>
+          <Icon src={icEdit} size={11} color={SECONDARY} />
+        </IconButton>
+        <IconButton size={24} radius={6} danger tooltip="删除" accessibilityLabel="删除任务" onPress={() => { if (isEditing()) cancelEdit(); run(() => Tasks.remove(props.task.id)); }}>
+          <Icon src={icTrash} size={11} color={RED_TEXT} />
+        </IconButton>
+      </View>}
     </View>
-    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-      <Text style={{ fontFamily: FONT_FAMILY, numberOfLines: 1, color: props.task.status === 1 ? FAINT : isOverdue(props.task) ? RED_TEXT : TEXT, fontSize: 13, textDecorationLine: props.task.status === 1 ? "line-through" : "none" }}>{props.task.title}</Text>
-      {preview() !== "" && <Text style={{ fontFamily: FONT_FAMILY, numberOfLines: 1, color: FAINT, fontSize: 11 }}>{preview()}</Text>}
-    </View>
-    {props.task.remindAt != null && <View onPress={() => startEdit(props.task, "remind", flipUp())} role="button" style={{ opacity: props.task.remindFiredAt != null && !isOverdue(props.task) ? 0.45 : 1, backgroundColor: isOverdue(props.task) ? "rgba(255,69,58,0.16)" : "rgba(100,210,255,0.12)", paddingHorizontal: 8, paddingVertical: 2, borderRadius: 99, flexDirection: "row", alignItems: "center", gap: 3 }}>
-      <Icon src={icAlarm} size={10} color={isOverdue(props.task) ? RED_TEXT : CYAN} />
-      <Text style={{ fontFamily: FONT_FAMILY, color: isOverdue(props.task) ? RED_TEXT : CYAN, fontSize: 11 }}>{fmtRemindLabel(props.task.remindAt)}</Text>
-    </View>}
-    <View
-      onMouseEnter={() => moreHovered.set(true)}
-      onMouseLeave={() => moreHovered.set(false)}
-      onPress={() => taskMenu.set(taskMenu() === props.task.id ? null : props.task.id)}
-      role="button"
-      style={{ width: 22, height: 22, borderRadius: 11, backgroundColor: moreHovered() ? "rgba(255,255,255,0.14)" : "transparent", alignItems: "center", justifyContent: "center" }}
-    >
-      <Icon src={icMore} size={12} color={moreHovered() ? TEXT : rowHovered() ? SECONDARY : FAINT} />
-    </View>
-    {taskMenu() === props.task.id && <View onMouseLeave={() => taskMenu.set(null)} style={{ ...menuCard, right: 0, top: 24 }}>
-      <MenuItem label="编辑标题" onPress={() => { taskMenu.set(null); startEdit(props.task, "title", flipUp()); }} />
-      <MenuItem label={props.task.note ? "编辑正文" : "写正文"} onPress={() => { taskMenu.set(null); startEdit(props.task, "note", flipUp()); }} />
-      <MenuItem label={props.task.remindAt != null ? "修改提醒" : "设提醒"} onPress={() => { taskMenu.set(null); startEdit(props.task, "remind", flipUp()); }} />
-      {props.task.remindAt != null && <MenuItem label="清除提醒" onPress={() => { taskMenu.set(null); run(() => Tasks.setReminder(props.task.id, null)); }} />}
-      <MenuItem label="删除" danger onPress={() => { taskMenu.set(null); run(() => Tasks.remove(props.task.id)); }} />
-    </View>}
-    {editingId() === props.task.id && <TaskEditorOverlay />}
+
+    {isEditing() && <TaskInlineEditor task={props.task} />}
   </View>;
 }
 
@@ -600,24 +781,54 @@ function AddBar() {
   // 输入框不能随 draft 重建，否则每次按键都会丢焦点，只把派生值做成访问器。
   const parsed = () => parseQuickSyntax(draft());
   const hasText = () => draft().trim().length > 0;
-  return <View>
+  return <View style={{ gap: 6, paddingTop: 2 }}>
     <View style={{ position: "relative" }}>
-      {parsed().remindAt !== null && <View style={{ pointerEvents: "none", position: "absolute", top: -20, right: 4, zIndex: 5, backgroundColor: "rgba(100,210,255,0.12)", borderWidth: 1, borderColor: "rgba(100,210,255,0.3)", borderRadius: 99, paddingHorizontal: 8, paddingVertical: 1, flexDirection: "row", alignItems: "center", gap: 3 }}>
-        <Icon src={icAlarm} size={11} color={CYAN} />
-        <Text style={{ fontFamily: FONT_FAMILY, color: CYAN, fontSize: 11 }}>{fmtRemindLabel(parsed().remindAt!)}</Text>
-      </View>}
-      <View style={{ pointerEvents: "none", position: "absolute", left: 13, top: 12, width: 20, height: 20, alignItems: "center", justifyContent: "center" }}>
-        <Text style={{ fontFamily: FONT_FAMILY, color: GREEN, fontSize: 20 }}>+</Text>
+      <View style={{ pointerEvents: "none", position: "absolute", left: 11, top: 10, width: 20, height: 20, alignItems: "center", justifyContent: "center", zIndex: 2 }}>
+        <Text style={{ fontFamily: FONT_FAMILY, color: inputFocusedSig() ? GREEN : FAINT, fontSize: 17, fontWeight: "500" }}>+</Text>
       </View>
-      <Input testID="quick-input" ref={(input) => { quickInput = input; }} value={draft()} onChange={(event) => draft.set(event.value)} onSubmit={add} onFocus={() => inputFocusedSig.set(true)} onBlur={() => inputFocusedSig.set(false)} placeholder="添加一件待办…" style={{ height: 44, borderWidth: 1, borderColor: inputFocusedSig() ? GREEN : "rgba(135,226,182,0.2)", borderRadius: 12, backgroundColor: inputFocusedSig() ? "rgba(255,255,255,0.12)" : "rgba(135,226,182,0.04)", color: TEXT, fontFamily: FONT_FAMILY, fontSize: 13, paddingLeft: 35, paddingRight: 44 }} />
-      <View onPress={add} role="button" accessibilityLabel="添加待办" style={{ position: "absolute", right: 7, top: 7, width: 30, height: 30, borderRadius: 8, backgroundColor: hasText() ? GREEN : "rgba(255,255,255,0.06)", alignItems: "center", justifyContent: "center" }}>
-        <Icon src={icEnter} size={15} color={hasText() ? "#172a22" : FAINT} />
+      <Input
+        testID="quick-input"
+        ref={(input) => { quickInput = input; }}
+        value={draft()}
+        onChange={(event) => draft.set(event.value)}
+        onSubmit={add}
+        onFocus={() => inputFocusedSig.set(true)}
+        onBlur={() => inputFocusedSig.set(false)}
+        placeholder="添加一件待办，输入 14:30 自动设提醒…"
+        style={{
+          height: 40,
+          borderWidth: 1,
+          borderColor: inputFocusedSig() ? GREEN_BORDER : GLASS_BORDER,
+          borderRadius: 10,
+          backgroundColor: INPUT_BG,
+          color: TEXT,
+          placeholderColor: FAINT,
+          caretColor: GREEN,
+          fontFamily: FONT_FAMILY,
+          fontSize: 12.5,
+          paddingLeft: 32,
+          paddingRight: parsed().remindAt !== null ? 104 : 42,
+        }}
+      />
+      {parsed().remindAt !== null && <View style={{ pointerEvents: "none", position: "absolute", right: 40, top: 9, height: 22, backgroundColor: CYAN_SOFT, borderRadius: 6, paddingHorizontal: 7, flexDirection: "row", alignItems: "center", gap: 3 }}>
+        <Icon src={icAlarm} size={10} color={CYAN} />
+        <Text style={{ fontFamily: FONT_FAMILY, color: CYAN, fontSize: 11, fontVariant: "tabular-nums" }}>{fmtRemindLabel(parsed().remindAt!)}</Text>
+      </View>}
+      <View
+        onPress={add}
+        role="button"
+        accessibilityLabel="添加待办"
+        style={{ position: "absolute", right: 6, top: 6, width: 28, height: 28, borderRadius: 7, backgroundColor: hasText() ? GREEN : "rgba(255,255,255,0.06)", alignItems: "center", justifyContent: "center" }}
+      >
+        <Icon src={icEnter} size={13} color={hasText() ? GREEN_INK : FAINT} />
       </View>
     </View>
-    <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginHorizontal: 2, marginTop: 8 }}>
-      <Text style={{ fontFamily: FONT_FAMILY, color: FAINT, fontSize: 10 }}>输入 14:30 自动设置提醒</Text>
-      <View style={{ borderWidth: 1, borderColor: "rgba(255,255,255,0.12)", backgroundColor: "rgba(255,255,255,0.06)", borderRadius: 4, paddingHorizontal: 4, paddingVertical: 1 }}>
-        <Text style={{ fontFamily: FONT_FAMILY, color: FAINT, fontSize: 9 }}>Alt + N</Text>
+    <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 2 }}>
+      <Text style={{ fontFamily: FONT_FAMILY, color: FAINT, fontSize: 10.5 }}>支持「14:30」「明天 09:00」自动识别提醒</Text>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+        <View style={{ borderWidth: 1, borderColor: HAIRLINE, backgroundColor: "rgba(255,255,255,0.05)", borderRadius: 4, paddingHorizontal: 5, paddingVertical: 1 }}>
+          <Text style={{ fontFamily: FONT_FAMILY, color: SECONDARY, fontSize: 9.5, fontVariant: "tabular-nums" }}>Alt+N</Text>
+        </View>
       </View>
     </View>
   </View>;
@@ -625,25 +836,26 @@ function AddBar() {
 
 function TodayView() {
   const rows = () => tasks();
-  return <View style={{ flex: 1, gap: 12 }}>
+  return <View style={{ flex: 1, minHeight: 0, paddingHorizontal: 14, paddingVertical: 12, gap: 10 }}>
     <OverviewCard />
-    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-      <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 12, fontWeight: "600" }}>今日清单 <Text style={{ fontFamily: FONT_FAMILY, color: FAINT, fontSize: 11, fontWeight: "400" }}>{rows().length}</Text></Text>
-      <Text style={{ fontFamily: FONT_FAMILY, color: FAINT, fontSize: 10 }}>把重要的事，一件件完成</Text>
+    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 2 }}>
+      <Text style={{ fontFamily: FONT_FAMILY, color: SECONDARY, fontSize: 11.5, fontWeight: "600" }}>今日清单 <Text style={{ fontFamily: FONT_FAMILY, color: FAINT, fontSize: 11, fontWeight: "400", fontVariant: "tabular-nums" }}>{rows().length}</Text></Text>
+      <Text style={{ fontFamily: FONT_FAMILY, color: FAINT, fontSize: 10.5 }}>悬停行可快速设提醒与备注</Text>
     </View>
     <Scroll testID="today-scroll" style={{ flex: 1, minHeight: 0 }} contentStyle={{ gap: 6 }}>
-      {rows().length === 0 && <View style={{ alignItems: "center", justifyContent: "center", paddingVertical: 30, gap: 6 }}>
-        <View style={{ width: 48, height: 48, borderRadius: 16, backgroundColor: "rgba(135,226,182,0.07)", borderWidth: 1, borderColor: "rgba(135,226,182,0.16)", alignItems: "center", justifyContent: "center", marginBottom: 8 }}>
-          <Icon src={icCheck} size={20} color={GREEN} />
+      {rows().length === 0 && <View style={{ alignItems: "center", justifyContent: "center", paddingVertical: 36, gap: 6 }}>
+        <View style={{ width: 42, height: 42, borderRadius: 12, backgroundColor: GREEN_SOFT, borderWidth: 1, borderColor: GREEN_BORDER, alignItems: "center", justifyContent: "center", marginBottom: 4 }}>
+          <Icon src={icCheck} size={18} color={GREEN} />
         </View>
-        <Text style={{ fontFamily: FONT_FAMILY, color: SECONDARY, fontSize: 13 }}>给今天一个小目标</Text>
-        <Text style={{ fontFamily: FONT_FAMILY, color: FAINT, fontSize: 11 }}>记下第一件事，从这里开始</Text>
+        <Text style={{ fontFamily: FONT_FAMILY, color: SECONDARY, fontSize: 12.5, fontWeight: "500" }}>今日待办已清空</Text>
+        <Text style={{ fontFamily: FONT_FAMILY, color: FAINT, fontSize: 11 }}>在下方输入第一件事开始今天</Text>
       </View>}
-      {rows().map((task, index) => <TaskRow task={task} index={index} total={rows().length} />)}
+      {rows().map((task) => <TaskRow task={task} />)}
     </Scroll>
     <AddBar />
   </View>;
 }
+
 function HistoryDayCell(props: { day: number | null; date: string; selected: boolean; isToday: boolean; allDone: boolean; hasRows: boolean; pct: number }) {
   const hovered = signal(false);
   return <View
@@ -651,12 +863,21 @@ function HistoryDayCell(props: { day: number | null; date: string; selected: boo
     onMouseLeave={() => hovered.set(false)}
     onPress={() => props.day !== null && selectedDay.set(props.date)}
     role="button"
-    style={{ height: 44, borderRadius: 10, borderWidth: 1, borderColor: props.selected ? "rgba(135,226,182,0.4)" : props.isToday ? "rgba(100,210,255,0.5)" : "transparent", backgroundColor: props.selected ? "rgba(135,226,182,0.16)" : props.day === null ? "transparent" : hovered() ? "rgba(255,255,255,0.09)" : "rgba(255,255,255,0.04)", alignItems: "center", justifyContent: "center", gap: 3 }}
+    style={{
+      height: 32,
+      borderRadius: 7,
+      borderWidth: 1,
+      borderColor: props.selected ? GREEN : props.isToday ? GLASS_BORDER : "transparent",
+      backgroundColor: props.selected ? GREEN_SOFT : props.day === null ? "transparent" : hovered() ? ROW_HOVER : props.hasRows ? "rgba(255,255,255,0.04)" : "transparent",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 2,
+    }}
   >
-    <Text style={{ fontFamily: FONT_FAMILY, color: props.allDone ? GREEN : TEXT, fontSize: 12, fontWeight: props.allDone ? "600" : "400" }}>{props.day === null ? "" : String(props.day)}</Text>
-    {props.hasRows && <View style={{ width: 24, height: 3, borderRadius: 2, backgroundColor: "rgba(255,255,255,0.1)" }}>
-      <View style={{ width: `${props.pct}%`, height: 3, borderRadius: 2, backgroundColor: props.pct === 0 ? "#ff6b61" : GREEN }} />
-    </View>}
+    <Text style={{ fontFamily: FONT_FAMILY, color: props.selected || props.allDone ? GREEN : TEXT, fontSize: 11.5, fontWeight: props.selected || props.allDone ? "600" : "400", fontVariant: "tabular-nums" }}>{props.day === null ? "" : String(props.day)}</Text>
+    {props.hasRows ? <View style={{ width: 16, height: 2, borderRadius: 1, backgroundColor: "rgba(255,255,255,0.12)" }}>
+      <View style={{ width: `${props.pct}%`, height: 2, borderRadius: 1, backgroundColor: props.pct === 0 ? DANGER : props.pct === 100 ? GREEN : CYAN }} />
+    </View> : <View style={{ height: 2 }} />}
   </View>;
 }
 
@@ -675,78 +896,95 @@ function historyView() {
   const todayKey = localDay(new Date());
   const [sy, sm, sd] = selectedDay().split("-").map(Number);
   const selectedLabel = `${sm}月${sd}日 周${["一", "二", "三", "四", "五", "六", "日"][(new Date(sy, sm - 1, sd).getDay() + 6) % 7]}`;
-  return <Scroll testID="history-page-scroll" style={{ flex: 1, minHeight: 0 }} contentStyle={{ gap: 10 }}>
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-      <CircleButton size={26} onPress={() => openPage("today")} accessibilityLabel="返回">
-        <Icon src={icChevronLeft} size={12} color={TEXT} />
-      </CircleButton>
-      <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 16, fontWeight: "600" }}>历史报表</Text>
-    </View>
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-      <CircleButton size={24} onPress={() => shiftMonth(-1)} accessibilityLabel="上个月"><Icon src={icChevronLeft} size={10} color={TEXT} /></CircleButton>
-      <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 13.5, fontWeight: "600", minWidth: 86, textAlign: "center" }}>{year}年{month}月</Text>
-      <CircleButton size={24} onPress={() => shiftMonth(1)} accessibilityLabel="下个月"><Icon src={icChevronRight} size={10} color={TEXT} /></CircleButton>
-      <Text style={{ fontFamily: FONT_FAMILY, marginLeft: "auto", color: SECONDARY, fontSize: 11 }}>完成 <Text style={{ fontFamily: FONT_FAMILY, color: GREEN, fontWeight: "600" }}>{sumDone}</Text> · 未完成 <Text style={{ fontFamily: FONT_FAMILY, color: "#ff6b61", fontWeight: "600" }}>{history().length - sumDone}</Text></Text>
-    </View>
-    <View style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 3 }}>
-      {["一", "二", "三", "四", "五", "六", "日"].map((day) => <Text style={{ fontFamily: FONT_FAMILY, textAlign: "center", color: FAINT, fontSize: 10.5 }}>{day}</Text>)}
-    </View>
-    <View style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 3 }}>
-      {cells.map((day) => {
-        const date = day === null ? "" : `${historyMonth()}-${String(day).padStart(2, "0")}`;
-        const dayRows = history().filter((task) => task.date === date);
-        const allDone = dayRows.length > 0 && dayRows.every((task) => task.status === 1);
-        const pct = dayRows.length ? Math.round((dayRows.filter((task) => task.status === 1).length / dayRows.length) * 100) : 0;
-        return <HistoryDayCell day={day} date={date} selected={date === selectedDay()} isToday={date === todayKey} allDone={allDone} hasRows={dayRows.length > 0} pct={pct} />;
-      })}
-    </View>
-    <View style={{ borderRadius: 14, borderWidth: 1, borderColor: "rgba(255,255,255,0.12)", backgroundColor: "rgba(255,255,255,0.04)", paddingHorizontal: 10, paddingVertical: 8 }}>
-      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "baseline", paddingHorizontal: 4, paddingBottom: 8 }}>
-        <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 12.5, fontWeight: "600" }}>{selectedLabel}</Text>
-        {dayTasks.length > 0 && <Text style={{ fontFamily: FONT_FAMILY, color: SECONDARY, fontSize: 11 }}>完成 {doneCount} · 未完成 {dayTasks.length - doneCount}</Text>}
+  return <View style={{ flex: 1, minHeight: 0, paddingHorizontal: 14, paddingVertical: 12, gap: 10 }}>
+    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", borderRadius: 12, backgroundColor: CARD_BG, borderWidth: 1, borderColor: HAIRLINE, paddingHorizontal: 10, paddingVertical: 7 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+        <IconButton size={24} radius={6} onPress={() => shiftMonth(-1)} accessibilityLabel="上个月">
+          <Icon src={icChevronLeft} size={10} color={SECONDARY} />
+        </IconButton>
+        <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 12.5, fontWeight: "600", fontVariant: "tabular-nums", minWidth: 82, textAlign: "center" }}>{year}年 {month}月</Text>
+        <IconButton size={24} radius={6} onPress={() => shiftMonth(1)} accessibilityLabel="下个月">
+          <Icon src={icChevronRight} size={10} color={SECONDARY} />
+        </IconButton>
       </View>
-      {dayTasks.length === 0 && <Text style={{ fontFamily: FONT_FAMILY, color: FAINT, fontSize: 12, textAlign: "center", paddingVertical: 18 }}>这一天没有任务</Text>}
-      {dayTasks.map((task) => <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 4, paddingVertical: 5, borderRadius: 8 }}>
-        <View style={{ width: 15, height: 15, borderRadius: 8, borderWidth: 1.5, borderColor: task.status ? GREEN : "rgba(255,255,255,0.35)", backgroundColor: task.status ? GREEN : "transparent", alignItems: "center", justifyContent: "center" }}>
-          {task.status === 1 && <Icon src={icCheckBold} size={8} color="#10241a" />}
-        </View>
-        <Text style={{ fontFamily: FONT_FAMILY, numberOfLines: 1, flex: 1, minWidth: 0, color: task.status ? FAINT : TEXT, fontSize: 12.5, textDecorationLine: task.status ? "line-through" : "none" }}>{task.title}</Text>
-      </View>)}
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <Text style={{ fontFamily: FONT_FAMILY, color: FAINT, fontSize: 11 }}>历史报表</Text>
+        <Text style={{ fontFamily: FONT_FAMILY, color: SECONDARY, fontSize: 11, fontVariant: "tabular-nums" }}>完成 <Text style={{ fontFamily: FONT_FAMILY, color: GREEN, fontWeight: "600" }}>{sumDone}</Text> · 待办 <Text style={{ fontFamily: FONT_FAMILY, color: RED_TEXT, fontWeight: "600" }}>{history().length - sumDone}</Text></Text>
+      </View>
     </View>
-  </Scroll>;
+
+    <View style={{ borderRadius: 12, backgroundColor: CARD_BG, borderWidth: 1, borderColor: HAIRLINE, padding: 10, gap: 6 }}>
+      <View style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 3 }}>
+        {["一", "二", "三", "四", "五", "六", "日"].map((day) => <Text style={{ fontFamily: FONT_FAMILY, textAlign: "center", color: FAINT, fontSize: 10.5 }}>{day}</Text>)}
+      </View>
+      <View style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 3 }}>
+        {cells.map((day) => {
+          const date = day === null ? "" : `${historyMonth()}-${String(day).padStart(2, "0")}`;
+          const dayRows = history().filter((task) => task.date === date);
+          const allDone = dayRows.length > 0 && dayRows.every((task) => task.status === 1);
+          const pct = dayRows.length ? Math.round((dayRows.filter((task) => task.status === 1).length / dayRows.length) * 100) : 0;
+          return <HistoryDayCell day={day} date={date} selected={date === selectedDay()} isToday={date === todayKey} allDone={allDone} hasRows={dayRows.length > 0} pct={pct} />;
+        })}
+      </View>
+    </View>
+
+    <View style={{ flex: 1, minHeight: 0, borderRadius: 12, borderWidth: 1, borderColor: HAIRLINE, backgroundColor: CARD_BG, paddingHorizontal: 12, paddingVertical: 10, gap: 8 }}>
+      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingBottom: 6, borderBottomWidth: 1, borderBottomColor: HAIRLINE }}>
+        <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 12, fontWeight: "600" }}>{selectedLabel}</Text>
+        <Text style={{ fontFamily: FONT_FAMILY, color: FAINT, fontSize: 11, fontVariant: "tabular-nums" }}>{dayTasks.length > 0 ? `已完成 ${doneCount}/${dayTasks.length}` : "无记录"}</Text>
+      </View>
+      <Scroll testID="history-page-scroll" style={{ flex: 1, minHeight: 0 }} contentStyle={{ gap: 6 }}>
+        {dayTasks.length === 0 && <Text style={{ fontFamily: FONT_FAMILY, color: FAINT, fontSize: 12, textAlign: "center", paddingVertical: 22 }}>这一天没有任务记录</Text>}
+        {dayTasks.map((task) => <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 9, paddingVertical: 7, borderRadius: 8, backgroundColor: ROW_BG, borderWidth: 1, borderColor: HAIRLINE }}>
+          <View style={{ width: 14, height: 14, borderRadius: 4, borderWidth: 1.5, borderColor: task.status ? GREEN : "rgba(255,255,255,0.28)", backgroundColor: task.status ? GREEN : "transparent", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+            {task.status === 1 && <Icon src={icCheckBold} size={8} color={GREEN_INK} />}
+          </View>
+          <Text style={{ fontFamily: FONT_FAMILY, numberOfLines: 1, flex: 1, minWidth: 0, color: task.status ? FAINT : TEXT, fontSize: 12, textDecorationLine: task.status ? "line-through" : "none" }}>{task.title}</Text>
+        </View>)}
+      </Scroll>
+    </View>
+  </View>;
 }
 
 function SettingsRow(props: { children: JSX.Element; first?: boolean }) {
-  return <View style={{ paddingTop: 9, paddingBottom: 9, borderTopWidth: props.first ? 0 : 1, borderTopColor: "rgba(255,255,255,0.08)" }}>{props.children}</View>;
+  return <View style={{ paddingTop: 9, paddingBottom: 9, borderTopWidth: props.first ? 0 : 1, borderTopColor: HAIRLINE }}>{props.children}</View>;
 }
 
 function SettingsGroup(props: { children: JSX.Element }) {
-  return <View style={{ borderWidth: 1, borderColor: "rgba(255,255,255,0.08)", borderRadius: 14, backgroundColor: "rgba(255,255,255,0.04)", paddingHorizontal: 12, paddingVertical: 4, gap: 0 }}>{props.children}</View>;
+  return <View style={{ borderWidth: 1, borderColor: HAIRLINE, borderRadius: 12, backgroundColor: CARD_BG, paddingHorizontal: 12, paddingVertical: 2 }}>{props.children}</View>;
 }
 
-function PillButton(props: { label: string; onPress: () => void }) {
+function PillButton(props: { label: string; primary?: boolean; disabled?: boolean; onPress: () => void }) {
   const hovered = signal(false);
   return <View
     onMouseEnter={() => hovered.set(true)}
     onMouseLeave={() => hovered.set(false)}
-    onPress={props.onPress}
+    onPress={() => { if (!props.disabled) props.onPress(); }}
     role="button"
-    style={{ borderWidth: 1, borderColor: "rgba(255,255,255,0.2)", borderRadius: 8, backgroundColor: hovered() ? "rgba(255,255,255,0.2)" : "rgba(255,255,255,0.09)", paddingHorizontal: 14, paddingVertical: 5 }}
+    style={{
+      opacity: props.disabled ? 0.45 : 1,
+      borderWidth: 1,
+      borderColor: props.primary ? GREEN : GLASS_BORDER,
+      borderRadius: 7,
+      backgroundColor: props.primary ? GREEN : hovered() ? "rgba(255,255,255,0.12)" : ROW_HOVER,
+      paddingHorizontal: 11,
+      paddingVertical: 5,
+    }}
   >
-    <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 12 }}>{props.label}</Text>
+    <Text style={{ fontFamily: FONT_FAMILY, color: props.primary ? GREEN_INK : TEXT, fontSize: 11.5, fontWeight: props.primary ? "600" : "400" }}>{props.label}</Text>
   </View>;
 }
 
 function ToggleRow(props: { label: string; value: boolean; onChange: (next: boolean) => void; testID?: string }) {
   return <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-    <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 12.5 }}>{props.label}</Text>
+    <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 12 }}>{props.label}</Text>
     <Switch
       testID={props.testID}
       checked={props.value}
       onChange={(event) => props.onChange(event.checked)}
       style={{ flexShrink: 0 }}
       trackStyle={{ width: 34, height: 18, borderRadius: 9, padding: 2, justifyContent: "center", alignItems: "flex-start", backgroundColor: props.value ? GREEN : "rgba(255,255,255,0.16)", transitionProperty: "background-color", transitionDuration: 160 }}
-      thumbStyle={{ width: 14, height: 14, borderRadius: 7, flexShrink: 0, backgroundColor: "rgba(255,255,255,0.95)", transform: `translateX(${props.value ? 16 : 0}px)`, transitionProperty: "transform", transitionDuration: 160 }}
+      thumbStyle={{ width: 14, height: 14, borderRadius: 7, flexShrink: 0, backgroundColor: props.value ? GREEN_INK : "rgba(255,255,255,0.92)", transform: `translateX(${props.value ? 16 : 0}px)`, transitionProperty: "transform", transitionDuration: 160 }}
     />
   </View>;
 }
@@ -785,33 +1023,53 @@ function runWebhook(platform?: Channel["platform"]) {
   void Webhooks.test(channelOf(platform)).then(() => finish(`${name}测试发送成功${dirty ? "，配置尚未保存" : ""}`)).catch((e) => finish(`操作失败：${e}`));
 }
 
+// 群机器人三平台选项卡：通过 display 控制当前平台显隐，输入 URL 与密钥时不会触发 Input 重建丢焦点。
 function WebhookSection() {
-  const inputStyle = { height: 34, borderWidth: 1, borderColor: GLASS_BORDER, borderRadius: 6, backgroundColor: "rgba(0,0,0,0.2)", color: TEXT, fontFamily: FONT_FAMILY, fontSize: 12, paddingHorizontal: 8 };
-  return <View style={{ borderWidth: 1, borderColor: "rgba(255,255,255,0.08)", borderRadius: 14, backgroundColor: "rgba(255,255,255,0.04)", paddingHorizontal: 12, paddingVertical: 4, gap: 10 }}>
-    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingTop: 9, paddingBottom: 4 }}>
-      <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 12.5 }}>群机器人通知</Text>
-      <Text style={{ fontFamily: FONT_FAMILY, color: FAINT, fontSize: 11 }}>{webhookDirty() ? "有未保存更改" : "任务到期时发送"}</Text>
+  const inputStyle = { height: 32, borderWidth: 1, borderColor: GLASS_BORDER, borderRadius: 8, backgroundColor: INPUT_BG, color: TEXT, placeholderColor: FAINT, caretColor: GREEN, fontFamily: FONT_FAMILY, fontSize: 12, paddingHorizontal: 9 };
+  return <View style={{ borderWidth: 1, borderColor: HAIRLINE, borderRadius: 12, backgroundColor: CARD_BG, padding: 12, gap: 10 }}>
+    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+      <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 12, fontWeight: "600" }}>群机器人到期推送</Text>
+      <Text style={{ fontFamily: FONT_FAMILY, color: webhookDirty() ? CYAN : FAINT, fontSize: 11 }}>{webhookDirty() ? "有未保存更改" : "可同时启用多平台"}</Text>
     </View>
-    <Text style={{ fontFamily: FONT_FAMILY, color: FAINT, fontSize: 11 }}>可同时启用三个平台，包含错过的提醒。地址和密钥保存在本机设置文件中。机器人关键词可设为「todo2」。</Text>
-    {webhookPlatforms.map((item) => <View style={{ borderWidth: 1, borderColor: GLASS_BORDER, borderRadius: 10, padding: 8, gap: 8, opacity: webhookBusy() ? 0.6 : 1 }}>
-      <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 12 }}>{item.name}</Text>
-      <ToggleRow label="启用通知" value={channelOf(item.platform).enabled} onChange={(next) => updateChannel(item.platform, { enabled: next })} />
-      <View style={{ gap: 6 }}>
+
+    <View style={{ flexDirection: "row", gap: 3, padding: 3, borderRadius: 8, backgroundColor: INPUT_BG, borderWidth: 1, borderColor: HAIRLINE }}>
+      {webhookPlatforms.map((item) => <View
+        onPress={() => activeWebhookPlatform.set(item.platform)}
+        role="button"
+        style={{
+          flex: 1,
+          height: 26,
+          borderRadius: 6,
+          backgroundColor: activeWebhookPlatform() === item.platform ? ROW_HOVER : "transparent",
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "center",
+          gap: 5,
+        }}
+      >
+        <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: channelOf(item.platform).enabled ? GREEN : "rgba(255,255,255,0.18)" }} />
+        <Text style={{ fontFamily: FONT_FAMILY, color: activeWebhookPlatform() === item.platform ? TEXT : SECONDARY, fontSize: 11.5, fontWeight: activeWebhookPlatform() === item.platform ? "600" : "400" }}>{item.name}</Text>
+      </View>)}
+    </View>
+
+    {webhookPlatforms.map((item) => <View style={{ display: activeWebhookPlatform() === item.platform ? "flex" : "none", gap: 8, opacity: webhookBusy() ? 0.65 : 1 }}>
+      <ToggleRow label={`启用${item.name}推送`} value={channelOf(item.platform).enabled} onChange={(next) => updateChannel(item.platform, { enabled: next })} />
+      <View style={{ gap: 5 }}>
         <Text style={{ fontFamily: FONT_FAMILY, color: SECONDARY, fontSize: 11 }}>Webhook 地址</Text>
         <Input value={channelOf(item.platform).url} onChange={(event) => updateChannel(item.platform, { url: event.value })} onFocus={() => inputFocusedSig.set(true)} onBlur={() => inputFocusedSig.set(false)} placeholder={item.placeholder} masked style={inputStyle} />
       </View>
-      {item.platform !== "wecom" && <View style={{ gap: 6 }}>
+      {item.platform !== "wecom" && <View style={{ gap: 5 }}>
         <Text style={{ fontFamily: FONT_FAMILY, color: SECONDARY, fontSize: 11 }}>签名密钥（开启加签时填写）</Text>
         <Input value={channelOf(item.platform).secret} onChange={(event) => updateChannel(item.platform, { secret: event.value })} onFocus={() => inputFocusedSig.set(true)} onBlur={() => inputFocusedSig.set(false)} placeholder="未开启加签可留空" masked style={inputStyle} />
       </View>}
-      <View onPress={() => runWebhook(item.platform)} role="button" style={{ alignSelf: "flex-start", opacity: channelOf(item.platform).url.trim() && !webhookBusy() ? 1 : 0.5, borderWidth: 1, borderColor: "rgba(255,255,255,0.2)", borderRadius: 8, backgroundColor: "rgba(255,255,255,0.09)", paddingHorizontal: 14, paddingVertical: 5 }}>
-        <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 12 }}>发送测试消息</Text>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingTop: 4 }}>
+        <PillButton label="发送测试消息" disabled={!channelOf(item.platform).url.trim() || webhookBusy()} onPress={() => runWebhook(item.platform)} />
+        <PillButton label="保存通知配置" primary disabled={webhookBusy()} onPress={() => runWebhook()} />
       </View>
     </View>)}
-    <View style={{ flexDirection: "row", paddingTop: 9, paddingBottom: 9, borderTopWidth: 1, borderTopColor: "rgba(255,255,255,0.08)" }}>
-      <PillButton label="保存通知配置" onPress={() => runWebhook()} />
-    </View>
-    {webhookMessage() !== "" && <Text style={{ fontFamily: FONT_FAMILY, color: CYAN, fontSize: 12, numberOfLines: 3 }}>{webhookMessage()}</Text>}
+
+    <Text style={{ fontFamily: FONT_FAMILY, color: FAINT, fontSize: 10.5 }}>包含错过的过期提醒，机器人关键词可设为「todo2」</Text>
+    {webhookMessage() !== "" && <Text style={{ fontFamily: FONT_FAMILY, color: CYAN, fontSize: 11.5, numberOfLines: 2 }}>{webhookMessage()}</Text>}
   </View>;
 }
 
@@ -835,19 +1093,18 @@ function backup(exporting: boolean) {
 }
 
 function SettingsView() {
-  return <Scroll testID="settings-scroll" style={{ flex: 1, minHeight: 0 }} contentStyle={{ gap: 14 }}>
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-      <CircleButton size={26} onPress={() => openPage("today")} accessibilityLabel="返回">
-        <Icon src={icChevronLeft} size={12} color={TEXT} />
-      </CircleButton>
-      <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 16, fontWeight: "600" }}>设置</Text>
+  return <Scroll testID="settings-scroll" style={{ flex: 1, minHeight: 0 }} contentStyle={{ paddingHorizontal: 14, paddingVertical: 12, gap: 10 }}>
+    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 2 }}>
+      <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 13, fontWeight: "600" }}>设置</Text>
+      <Text style={{ fontFamily: FONT_FAMILY, color: FAINT, fontSize: 11 }}>本地 SQLite 存储</Text>
     </View>
+
     <SettingsGroup>
       <SettingsRow first>
-        <View style={{ gap: 8 }}>
+        <View style={{ gap: 6 }}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-            <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 12.5 }}>透明度</Text>
-            <Text style={{ fontFamily: FONT_FAMILY, color: FAINT, fontSize: 11 }}>{opacity()}%</Text>
+            <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 12 }}>透明度</Text>
+            <Text style={{ fontFamily: FONT_FAMILY, color: SECONDARY, fontSize: 11, fontVariant: "tabular-nums" }}>{opacity()}%</Text>
           </View>
           <Slider
             testID="opacity-slider"
@@ -863,10 +1120,10 @@ function SettingsView() {
               opacitySaveTimer = setTimeout(() => void Storage.setItem("ui-opacity", String(value)), 400);
             }}
             style={{ width: "100%", paddingHorizontal: 7 }}
-            trackStyle={{ width: "100%", height: 20, justifyContent: "center" }}
-            indicatorStyle={{ width: "100%", height: 4, borderRadius: 2, backgroundColor: "rgba(255,255,255,0.16)" }}
+            trackStyle={{ width: "100%", height: 18, justifyContent: "center" }}
+            indicatorStyle={{ width: "100%", height: 4, borderRadius: 2, backgroundColor: "rgba(255,255,255,0.14)" }}
             rangeStyle={{ borderRadius: 2, backgroundColor: GREEN }}
-            thumbStyle={{ width: 14, height: 14, borderRadius: 7, backgroundColor: GREEN, borderWidth: 2, borderColor: "rgba(255,255,255,0.85)", boxShadow: "0 1px 6px rgba(0,0,0,0.4)" }}
+            thumbStyle={{ width: 14, height: 14, borderRadius: 7, backgroundColor: GREEN, borderWidth: 2, borderColor: "#ffffff" }}
           />
         </View>
       </SettingsRow>
@@ -877,60 +1134,60 @@ function SettingsView() {
         <ToggleRow testID="topdock-switch" label="靠近顶部自动收边" value={topDock()} onChange={(next) => { topDock.set(next); void Storage.setItem("top-dock", String(next)); }} />
       </SettingsRow>
       <SettingsRow>
-        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-          <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 12.5 }}>岛位置</Text>
-          <PillButton label={resetDone() ? "已重置" : "重置到顶部居中"} onPress={resetPosition} />
-        </View>
-      </SettingsRow>
-    </SettingsGroup>
-    <SettingsGroup>
-      <SettingsRow first>
-        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-          <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 12.5 }}>数据备份</Text>
-          <View style={{ flexDirection: "row", gap: 8 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 12 }}>窗口与数据备份</Text>
+          <View style={{ flexDirection: "row", gap: 6 }}>
+            <PillButton label={resetDone() ? "已重置" : "重置居中"} onPress={resetPosition} />
             <PillButton label="导出…" onPress={() => backup(true)} />
             <PillButton label="导入…" onPress={() => backup(false)} />
           </View>
         </View>
       </SettingsRow>
-      {dataMessage() !== "" && <SettingsRow><Text style={{ fontFamily: FONT_FAMILY, color: FAINT, fontSize: 11, numberOfLines: 1 }}>{dataMessage()}</Text></SettingsRow>}
+      {dataMessage() !== "" && <SettingsRow><Text style={{ fontFamily: FONT_FAMILY, color: CYAN, fontSize: 11, numberOfLines: 1 }}>{dataMessage()}</Text></SettingsRow>}
     </SettingsGroup>
+
+    <WebhookSection />
+
     <SettingsGroup>
       <SettingsRow first>
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-          <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 12.5 }}>显示 / 隐藏岛</Text>
-          <View style={{ backgroundColor: "rgba(255,255,255,0.1)", borderWidth: 1, borderColor: "rgba(255,255,255,0.2)", borderRadius: 6, paddingHorizontal: 8, paddingVertical: 2 }}><Text style={{ fontFamily: FONT_FAMILY, color: SECONDARY, fontSize: 11 }}>Alt + Q</Text></View>
+          <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 12 }}>显示 / 隐藏岛</Text>
+          <View style={{ backgroundColor: INPUT_BG, borderWidth: 1, borderColor: GLASS_BORDER, borderRadius: 5, paddingHorizontal: 7, paddingVertical: 1 }}>
+            <Text style={{ fontFamily: FONT_FAMILY, color: SECONDARY, fontSize: 10.5, fontVariant: "tabular-nums" }}>Alt + Q</Text>
+          </View>
         </View>
       </SettingsRow>
       <SettingsRow>
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-          <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 12.5 }}>快速添加任务</Text>
-          <View style={{ backgroundColor: "rgba(255,255,255,0.1)", borderWidth: 1, borderColor: "rgba(255,255,255,0.2)", borderRadius: 6, paddingHorizontal: 8, paddingVertical: 2 }}><Text style={{ fontFamily: FONT_FAMILY, color: SECONDARY, fontSize: 11 }}>Alt + N</Text></View>
+          <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 12 }}>快速添加任务</Text>
+          <View style={{ backgroundColor: INPUT_BG, borderWidth: 1, borderColor: GLASS_BORDER, borderRadius: 5, paddingHorizontal: 7, paddingVertical: 1 }}>
+            <Text style={{ fontFamily: FONT_FAMILY, color: SECONDARY, fontSize: 10.5, fontVariant: "tabular-nums" }}>Alt + N</Text>
+          </View>
         </View>
       </SettingsRow>
       <SettingsRow>
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-          <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 12.5 }}>停靠</Text>
-          <Text style={{ fontFamily: FONT_FAMILY, color: FAINT, fontSize: 11 }}>胶囊右键菜单或托盘菜单</Text>
+          <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 12 }}>贴边停靠</Text>
+          <Text style={{ fontFamily: FONT_FAMILY, color: FAINT, fontSize: 11 }}>拖动贴边或右键菜单</Text>
         </View>
       </SettingsRow>
     </SettingsGroup>
-    <WebhookSection />
+
     {error() !== "" && <Text style={{ fontFamily: FONT_FAMILY, color: RED_TEXT, fontSize: 11 }}>{error()}</Text>}
-    <View style={{ paddingTop: 6, paddingBottom: 4 }}>
-      <Text style={{ fontFamily: FONT_FAMILY, color: FAINT, fontSize: 10.5, textAlign: "center", lineHeight: 18 }}>todo2 v0.1.1 · Windows 灵动岛待办{"\n"}数据保存在本地 SQLite</Text>
+    <View style={{ paddingTop: 4, paddingBottom: 6 }}>
+      <Text style={{ fontFamily: FONT_FAMILY, color: FAINT, fontSize: 10.5, textAlign: "center", lineHeight: 17 }}>todo2 v0.1.1 · Windows 灵动岛待办{"\n"}数据保存在本地 SQLite</Text>
     </View>
   </Scroll>;
 }
+
 const dockHovered = signal(false);
 
 function DockHandleView() {
-  const open = computed(() => tasks().filter((task) => task.status === 0));
-  const overdue = computed(() => open().filter(isOverdue));
+  const open = openTasksSig;
+  const overdue = overdueTasksSig;
   const count = () => open().length;
-  const hasTopTodos = () => dockMode() === "top" && count() > 0;
-  const labelColor = () => (hasTopTodos() || dockHovered() ? "#ffffff" : "#b5f0d2");
-  const handleBg = () => (hasTopTodos() ? (dockHovered() ? "#8a3c35" : "#73332f") : dockHovered() ? "#35473f" : "#202a27");
+  const alarming = () => overdue().length > 0;
+  const handleBg = () => (alarming() ? (dockHovered() ? "#6D2E2A" : "#582522") : dockHovered() ? "#252B34" : "#181C22");
   // 停靠把手窗口与把手等大且底色为实色：去掉外阴影与 backdropFilter 避免透明边角溢出，圆角不超过短边一半（8px）避免背景与边框半径错位。
   // 不因 dockHovered 重建节点，避免指针移入并立刻点击时丢 onPress。
   return <View style={{ flex: 1, backgroundColor: "transparent", alignItems: dockMode() === "top" ? "center" : dockMode() === "left" ? "flex-start" : "flex-end", justifyContent: dockMode() === "top" ? "flex-start" : "center" }}>
@@ -940,12 +1197,12 @@ function DockHandleView() {
       onPress={undock}
       role="button"
       accessibilityLabel="取消停靠"
-      style={{ width: 100, height: 16, borderTopLeftRadius: 0, borderTopRightRadius: 0, borderBottomLeftRadius: 8, borderBottomRightRadius: 8, borderTopWidth: 0, borderLeftWidth: 1, borderRightWidth: 1, borderBottomWidth: 1, borderColor: "rgba(255,255,255,0.12)", backgroundColor: handleBg(), flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4 }}
+      style={{ width: 100, height: 16, borderTopLeftRadius: 0, borderTopRightRadius: 0, borderBottomLeftRadius: 8, borderBottomRightRadius: 8, borderTopWidth: 0, borderLeftWidth: 1, borderRightWidth: 1, borderBottomWidth: 1, borderColor: "rgba(255,255,255,0.16)", backgroundColor: handleBg(), flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4 }}
     >
-      <Icon src={icTodoList} size={11} color={labelColor()} />
-      <Text style={{ fontFamily: FONT_FAMILY, color: labelColor(), fontSize: 11, fontWeight: "600", lineHeight: 14, letterSpacing: 0.5 }}>todo</Text>
-      {count() > 0 && <View style={{ minWidth: 14, height: 14, borderRadius: 7, paddingHorizontal: 3, backgroundImage: "linear-gradient(180deg, #ff6b5e, #ff453a 55%, #d6332a)", alignItems: "center", justifyContent: "center", animationName: overdue().length ? "pulse" : "none", animationDuration: "1.1s", animationIterationCount: overdue().length ? "infinite" : 1 }}>
-        <Text style={{ fontFamily: FONT_FAMILY, color: "#ffffff", fontSize: 9.5, fontWeight: "700", lineHeight: 12 }}>{count() > 99 ? "99+" : String(count())}</Text>
+      <Icon src={icTodoList} size={10} color={alarming() ? RED_TEXT : GREEN} />
+      <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 10.5, fontWeight: "600", lineHeight: 13 }}>todo</Text>
+      {count() > 0 && <View style={{ minWidth: 14, height: 12, borderRadius: 6, paddingHorizontal: 3, backgroundColor: alarming() ? DANGER : "rgba(255,255,255,0.16)", alignItems: "center", justifyContent: "center" }}>
+        <Text style={{ fontFamily: FONT_FAMILY, color: "#ffffff", fontSize: 9, fontWeight: "600", lineHeight: 11, fontVariant: "tabular-nums" }}>{count() > 99 ? "99+" : String(count())}</Text>
       </View>}
     </View> : <View
       onMouseEnter={() => dockHovered.set(true)}
@@ -953,15 +1210,16 @@ function DockHandleView() {
       onPress={undock}
       role="button"
       accessibilityLabel="取消停靠"
-      style={{ width: 16, height: 100, ...(dockMode() === "left" ? { borderTopLeftRadius: 0, borderBottomLeftRadius: 0, borderTopRightRadius: 8, borderBottomRightRadius: 8, borderTopWidth: 1, borderRightWidth: 1, borderBottomWidth: 1, borderLeftWidth: 0 } : { borderTopRightRadius: 0, borderBottomRightRadius: 0, borderTopLeftRadius: 8, borderBottomLeftRadius: 8, borderTopWidth: 1, borderLeftWidth: 1, borderBottomWidth: 1, borderRightWidth: 0 }), borderColor: "rgba(255,255,255,0.12)", backgroundColor: handleBg(), alignItems: "center", justifyContent: "center" }}
+      style={{ width: 16, height: 100, ...(dockMode() === "left" ? { borderTopLeftRadius: 0, borderBottomLeftRadius: 0, borderTopRightRadius: 8, borderBottomRightRadius: 8, borderTopWidth: 1, borderRightWidth: 1, borderBottomWidth: 1, borderLeftWidth: 0 } : { borderTopRightRadius: 0, borderBottomRightRadius: 0, borderTopLeftRadius: 8, borderBottomLeftRadius: 8, borderTopWidth: 1, borderLeftWidth: 1, borderBottomWidth: 1, borderRightWidth: 0 }), borderColor: "rgba(255,255,255,0.16)", backgroundColor: handleBg(), alignItems: "center", justifyContent: "center" }}
     >
-      <Icon src={dockMode() === "left" ? icDockLeft : icDockRight} width={7} height={26} color={dockHovered() ? "#ffffff" : "#e8f1ed"} />
-      {overdue().length > 0 && <View style={{ position: "absolute", top: 12, left: "50%", marginLeft: -3.5, width: 7, height: 7, borderRadius: 4, backgroundColor: "#ff453a", animationName: "pulse", animationDuration: "1.1s", animationIterationCount: "infinite" }} />}
+      <Icon src={dockMode() === "left" ? icDockLeft : icDockRight} width={7} height={26} color={dockHovered() ? "#ffffff" : SECONDARY} />
+      {alarming() && <View style={{ position: "absolute", top: 12, left: "50%", marginLeft: -3, width: 6, height: 6, borderRadius: 3, backgroundColor: DANGER }} />}
     </View>}
   </View>;
 }
 
 const reminderAckHovered = signal(false);
+const reminderOpenHovered = signal(false);
 
 function Reminder() {
   return <>{reminderView()}</>;
@@ -970,28 +1228,43 @@ function Reminder() {
 function reminderView() {
   const missed = missedReminder();
   return <View style={{ flex: 1, padding: 12, backgroundColor: "transparent" }}>
-    <View style={{ flex: 1, borderRadius: 18, backgroundColor: `rgba(17,19,23,${(0.9 * opacity() / 100).toFixed(3)})`, borderWidth: 1, borderColor: GLASS_BORDER, boxShadow: "0 18px 56px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.14)", padding: 22, gap: 14 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 14 }}>
-        <Icon src={icAlarm} size={28} color="#ffb340" />
-        <View style={{ gap: 3 }}>
-          <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 19, fontWeight: "600" }}>{missed ? "有任务提醒已过期" : "任务到期"}</Text>
-          <Text style={{ fontFamily: FONT_FAMILY, color: SECONDARY, fontSize: 12.5 }}>{dueTasks().length > 1 ? `共 ${dueTasks().length} 项待处理` : "请及时处理"}</Text>
+    <View style={{ flex: 1, borderRadius: 18, backgroundColor: `rgba(17,19,23,${shellAlpha()})`, borderWidth: 1, borderColor: GLASS_BORDER, boxShadow: "0 20px 52px rgba(0,0,0,0.48), inset 0 1px 0 rgba(255,255,255,0.09)", padding: 20, gap: 14 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+        <View style={{ width: 38, height: 38, borderRadius: 11, backgroundColor: CYAN_SOFT, borderWidth: 1, borderColor: "rgba(140,200,220,0.28)", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+          <Icon src={icAlarm} size={18} color={CYAN} />
+        </View>
+        <View style={{ gap: 2, flex: 1, minWidth: 0 }}>
+          <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 16.5, fontWeight: "600" }}>{missed ? "有任务提醒已过期" : "任务提醒到期"}</Text>
+          <Text style={{ fontFamily: FONT_FAMILY, color: SECONDARY, fontSize: 12 }}>{dueTasks().length > 1 ? `共 ${dueTasks().length} 项待处理` : "请及时处理当前待办"}</Text>
         </View>
       </View>
-      <Scroll testID="history-scroll" style={{ flex: 1, minHeight: 0 }} contentStyle={{ gap: 8 }}>
-        {dueTasks().map((task) => <View style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 12, paddingVertical: 11, borderRadius: 12, borderWidth: 1, borderColor: "rgba(255,255,255,0.08)", backgroundColor: "rgba(255,255,255,0.04)" }}>
-          <Text style={{ fontFamily: FONT_FAMILY, numberOfLines: 1, flex: 1, minWidth: 0, color: TEXT, fontSize: 13.5 }}>{task.title}</Text>
-          <Text style={{ fontFamily: FONT_FAMILY, color: "#ffb340", fontSize: 11, borderWidth: 1, borderColor: "rgba(255,179,64,0.35)", borderRadius: 99, paddingHorizontal: 8, paddingVertical: 2 }}>到期</Text>
+      <Scroll testID="history-scroll" style={{ flex: 1, minHeight: 0 }} contentStyle={{ gap: 7 }}>
+        {dueTasks().map((task) => <View style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 10, borderWidth: 1, borderColor: HAIRLINE, backgroundColor: CARD_BG }}>
+          <Text style={{ fontFamily: FONT_FAMILY, numberOfLines: 1, flex: 1, minWidth: 0, color: TEXT, fontSize: 13, fontWeight: "500" }}>{task.title}</Text>
+          <View style={{ backgroundColor: CYAN_SOFT, borderRadius: 6, paddingHorizontal: 7, paddingVertical: 2 }}>
+            <Text style={{ fontFamily: FONT_FAMILY, color: CYAN, fontSize: 11, fontVariant: "tabular-nums" }}>{task.remindAt != null ? fmtHHMM(task.remindAt) : "到期"}</Text>
+          </View>
         </View>)}
       </Scroll>
-      <View
-        onMouseEnter={() => reminderAckHovered.set(true)}
-        onMouseLeave={() => reminderAckHovered.set(false)}
-        onPress={() => Window.get("reminder")?.close()}
-        role="button"
-        style={{ borderRadius: 12, backgroundColor: reminderAckHovered() ? "rgba(135,226,182,0.24)" : "rgba(135,226,182,0.14)", borderWidth: 1, borderColor: "rgba(135,226,182,0.3)", paddingVertical: 10, alignItems: "center" }}
-      >
-        <Text style={{ fontFamily: FONT_FAMILY, color: GREEN, fontSize: 13.5 }}>知道了</Text>
+      <View style={{ flexDirection: "row", gap: 8 }}>
+        <View
+          onMouseEnter={() => reminderOpenHovered.set(true)}
+          onMouseLeave={() => reminderOpenHovered.set(false)}
+          onPress={() => { Window.get("reminder")?.close(); showAndOpen("today"); }}
+          role="button"
+          style={{ flex: 1, borderRadius: 10, backgroundColor: reminderOpenHovered() ? ROW_HOVER : CARD_BG, borderWidth: 1, borderColor: GLASS_BORDER, paddingVertical: 9, alignItems: "center" }}
+        >
+          <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 12.5 }}>打开清单</Text>
+        </View>
+        <View
+          onMouseEnter={() => reminderAckHovered.set(true)}
+          onMouseLeave={() => reminderAckHovered.set(false)}
+          onPress={() => Window.get("reminder")?.close()}
+          role="button"
+          style={{ flex: 1, borderRadius: 10, backgroundColor: reminderAckHovered() ? "#6EE8AE" : GREEN, paddingVertical: 9, alignItems: "center" }}
+        >
+          <Text style={{ fontFamily: FONT_FAMILY, color: GREEN_INK, fontSize: 12.5, fontWeight: "600" }}>知道了</Text>
+        </View>
       </View>
     </View>
   </View>;
@@ -1005,7 +1278,7 @@ function checkReminders() {
     if (!due.length) return;
     dueTasks.set(due);
     refresh();
-    const reminder = Window.open(Reminder, { id: "reminder", kind: "dialog", title: "todo2 · 任务到期", defaultSize: { width: 400, height: 440 }, frame: "none", transparent: true, resizable: false, level: "floating", taskbar: false });
+    const reminder = Window.open(Reminder, { id: "reminder", kind: "dialog", title: "todo2 · 任务到期", defaultSize: { width: 400, height: 420 }, frame: "none", transparent: true, resizable: false, level: "floating", taskbar: false });
     reminder.focus();
   } catch (e) {
     error.set(String(e));
@@ -1042,74 +1315,120 @@ function IslandView() {
       onMouseEnter={() => pointerInside.set(true)}
       onMouseLeave={() => {
         clearHoverTimers();
-        taskMenu.set(null);
         // 按住拖动滑块越出窗口边界时保持展开，松手后由 pointerWatch 收起。
         if (IslandInput.pointerState()?.pressed) return;
         pointerInside.set(false);
       }}
     >
-      <Pill />
-      {expanded() && (
-        <View style={{ flex: 1, minHeight: 0, marginTop: 10, borderRadius: 22, backgroundColor: `rgba(17,19,23,${(0.9 * opacity() / 100).toFixed(3)})`, borderWidth: 1, borderColor: GLASS_BORDER, backdropFilter: "blur(32px) saturate(170%)", boxShadow: "0 20px 56px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.12)", padding: 16 }}>
+      {expanded() ? (
+        <View
+          style={{
+            flex: 1,
+            minHeight: 0,
+            borderRadius: 20,
+            backgroundColor: `rgba(17,19,23,${shellAlpha()})`,
+            borderWidth: 1,
+            borderColor: overdueTasksSig().length > 0 ? DANGER_BORDER : GLASS_BORDER,
+            boxShadow: "0 20px 52px rgba(0,0,0,0.46), inset 0 1px 0 rgba(255,255,255,0.09)",
+            overflow: "hidden",
+          }}
+        >
+          <UnifiedHeader />
           {page() === "today" && <TodayView />}
           {page() === "history" && <HistoryView />}
           {page() === "settings" && <SettingsView />}
         </View>
+      ) : (
+        <CollapsedPill />
       )}
     </View>
   );
 }
 
-function Pill() {
-  const open = computed(() => tasks().filter((task) => task.status === 0));
-  const next = computed(() => [...open()].sort((a, b) => (a.remindAt ?? Infinity) - (b.remindAt ?? Infinity))[0]);
-  const overdue = computed(() => open().filter(isOverdue));
+function CollapsedPill() {
+  const open = openTasksSig;
+  const next = nextTaskSig;
+  const overdue = overdueTasksSig;
   const alarming = () => overdue().length > 0;
-  const sub = () => {
-    const late = overdue();
-    if (late.length === 1) return `「${late[0].title}」已过期,请及时处理`;
-    if (late.length > 1) return `「${late[0].title}」等 ${late.length} 项已过期,请及时处理`;
-    return open().length ? `今日 ${open().length} 项 · 下一项:${next()?.title ?? ""}` : "今日无任务 · 悬停展开添加";
-  };
+  const expandBtnHovered = signal(false);
   const pillBg = () => {
-    const f = opacity() / 100;
-    return pillHovered()
-      ? `linear-gradient(180deg, rgba(54,59,67,${(0.94 * f).toFixed(3)}), rgba(28,31,36,${(0.94 * f).toFixed(3)}))`
-      : `linear-gradient(180deg, rgba(43,47,54,${(0.92 * f).toFixed(3)}), rgba(17,19,23,${(0.9 * f).toFixed(3)}))`;
+    const a = shellAlpha();
+    return pillHovered() ? `rgba(25,28,35,${a})` : `rgba(18,20,25,${a})`;
   };
   return (
+    <View
+      style={{
+        position: "relative",
+        zIndex: 20,
+        height: 44,
+        borderRadius: 22,
+        backgroundColor: pillBg(),
+        borderWidth: 1,
+        borderColor: alarming() ? DANGER_BORDER : GLASS_BORDER,
+        boxShadow: "0 10px 30px rgba(0,0,0,0.36), inset 0 1px 0 rgba(255,255,255,0.09)",
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        paddingHorizontal: 8,
+      }}
+      onMouseEnter={() => pillHovered.set(true)}
+      onMouseLeave={() => pillHovered.set(false)}
+      onContextMenu={openPillContextMenu}
+    >
       <View
-        style={{ position: "relative", zIndex: 20, height: 44, borderRadius: 22, backgroundImage: pillBg(), borderWidth: 1, borderColor: alarming() ? "rgba(255,105,92,0.55)" : GLASS_BORDER, boxShadow: alarming() ? "0 10px 34px rgba(0,0,0,0.38), 0 0 26px rgba(255,69,58,0.32), inset 0 1px 0 rgba(255,255,255,0.14)" : "0 10px 34px rgba(0,0,0,0.38), inset 0 1px 0 rgba(255,255,255,0.14)", backdropFilter: "blur(28px) saturate(170%)", flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 7 }}
-        onMouseEnter={() => pillHovered.set(true)}
-        onMouseLeave={() => pillHovered.set(false)}
-        onContextMenu={openPillContextMenu}
+        testID="pill-body"
+        onMouseEnter={scheduleExpand}
+        onMouseLeave={clearHoverTimers}
+        onPressDown={clearHoverTimers}
+        onPress={scheduleExpand}
+        onPanStart={beginWindowDrag}
+        style={{ height: "100%", flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 9 }}
       >
         <View
-          testID="pill-body"
-          onMouseEnter={scheduleExpand}
-          onMouseLeave={clearHoverTimers}
-          onPressDown={clearHoverTimers}
-          onPress={scheduleExpand}
-          onPanStart={() => {
-            clearHoverTimers();
-            if (IslandInput.beginDrag()) dragStartBounds = targetBounds ?? island?.state()?.bounds ?? null;
+          style={{
+            pointerEvents: "none",
+            minWidth: 26,
+            height: 26,
+            paddingHorizontal: alarming() || open().length === 0 ? 0 : 7,
+            borderRadius: 13,
+            borderWidth: 1,
+            borderColor: alarming() ? DANGER : open().length > 0 ? GREEN_BORDER : HAIRLINE,
+            backgroundColor: alarming() ? DANGER : open().length > 0 ? GREEN_SOFT : "rgba(255,255,255,0.06)",
+            alignItems: "center",
+            justifyContent: "center",
+            flexShrink: 0,
           }}
-          style={{ height: "100%", flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 10 }}
         >
-          <View style={{ pointerEvents: "none", width: 28, height: 28, borderRadius: 14, borderWidth: 1, borderColor: alarming() ? "rgba(255,105,92,0.5)" : "rgba(135,226,182,0.35)", backgroundColor: alarming() ? "#ff453a" : "rgba(135,226,182,0.14)", boxShadow: alarming() ? "0 0 16px rgba(255,69,58,0.75)" : "none", alignItems: "center", justifyContent: "center", animationName: alarming() ? "pulse" : "none", animationDuration: "1.1s", animationIterationCount: alarming() ? "infinite" : 1 }}>
-            {alarming() ? <Icon src={icAlert} size={15} color="#ffffff" /> : <Icon src={icCheck} size={14} color={GREEN} />}
-          </View>
-          <View style={{ pointerEvents: "none", flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 9, paddingLeft: 2 }}>
-            <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 15, fontWeight: "700", letterSpacing: 0.2 }}>待办</Text>
-            <View style={{ width: 1, height: 13, backgroundColor: "rgba(255,255,255,0.22)" }} />
-            <Text style={{ fontFamily: FONT_FAMILY, color: alarming() ? RED_TEXT : SECONDARY, fontSize: 12.5, fontWeight: alarming() ? "600" : "400", flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>{sub()}</Text>
-            {next()?.remindAt != null && !alarming() && <Text style={{ fontFamily: FONT_FAMILY, marginLeft: "auto", color: CYAN, fontSize: 13, fontWeight: "600" }}>{fmtRemindLabel(next()!.remindAt!)}</Text>}
-          </View>
+          {alarming() ? (
+            <Icon src={icAlert} size={13} color="#ffffff" />
+          ) : open().length > 0 ? (
+            <Text style={{ fontFamily: FONT_FAMILY, color: GREEN, fontSize: 11.5, fontWeight: "600", fontVariant: "tabular-nums" }}>{open().length > 99 ? "99+" : String(open().length)}</Text>
+          ) : (
+            <Icon src={icCheck} size={12} color={SECONDARY} />
+          )}
         </View>
-        <CircleButton size={31} onPress={() => changeMode(!expanded())} accessibilityLabel={expanded() ? "收起面板" : "展开面板"}>
-          <Icon src={expanded() ? icChevronUp : icChevronDown} size={12} color={TEXT} />
-        </CircleButton>
+        <View style={{ pointerEvents: "none", flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <Text style={{ fontFamily: FONT_FAMILY, color: TEXT, fontSize: 13, fontWeight: "600", flexShrink: 0 }}>待办</Text>
+          <View style={{ width: 1, height: 12, backgroundColor: GLASS_BORDER, flexShrink: 0 }} />
+          <Text style={{ fontFamily: FONT_FAMILY, color: alarming() ? RED_TEXT : SECONDARY, fontSize: 12, fontWeight: alarming() ? "500" : "400", flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>{capsuleSummary()}</Text>
+          {next()?.remindAt != null && !alarming() && (
+            <View style={{ marginLeft: "auto", backgroundColor: CYAN_SOFT, borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2, flexShrink: 0 }}>
+              <Text style={{ fontFamily: FONT_FAMILY, color: CYAN, fontSize: 11, fontWeight: "500", fontVariant: "tabular-nums" }}>{fmtRemindLabel(next()!.remindAt!)}</Text>
+            </View>
+          )}
+        </View>
       </View>
+      <View
+        onMouseEnter={() => expandBtnHovered.set(true)}
+        onMouseLeave={() => expandBtnHovered.set(false)}
+        onPress={() => changeMode(true)}
+        role="button"
+        accessibilityLabel="展开面板"
+        style={{ width: 28, height: 28, borderRadius: 14, backgroundColor: expandBtnHovered() ? ROW_HOVER : "rgba(255,255,255,0.06)", borderWidth: 1, borderColor: HAIRLINE, alignItems: "center", justifyContent: "center", flexShrink: 0 }}
+      >
+        <Icon src={icChevronDown} size={11} color={expandBtnHovered() ? TEXT : SECONDARY} />
+      </View>
+    </View>
   );
 }
 
